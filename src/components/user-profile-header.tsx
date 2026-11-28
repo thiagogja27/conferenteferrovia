@@ -5,6 +5,8 @@ import {
   ShieldCheck,
   Crown,
   UserCheck,
+  Sun,
+  Moon,
 } from 'lucide-react'
 
 export function UserProfileHeader() {
@@ -17,9 +19,20 @@ export function UserProfileHeader() {
   } = useAuth()
 
   const [showDropdown, setShowDropdown] = useState(false)
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  )
 
   if (!isAuthenticated || !user) {
     return null
+  }
+
+  const toggleTheme = () => {
+    const nextIsDark = !isDark
+    document.documentElement.classList.toggle('dark', nextIsDark)
+    document.documentElement.style.colorScheme = nextIsDark ? 'dark' : 'light'
+    localStorage.setItem('conferenteferrovia-theme', nextIsDark ? 'dark' : 'light')
+    setIsDark(nextIsDark)
   }
 
   const displayName = user.displayName || user.email?.split('@')[0] || 'Operador'
@@ -33,6 +46,15 @@ export function UserProfileHeader() {
 
   return (
     <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={toggleTheme}
+        aria-label={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
+        title={isDark ? 'Ativar modo claro' : 'Ativar modo escuro'}
+        className="p-1.5 rounded-xl text-zinc-500 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-800"
+      >
+        {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+      </button>
       <div className="relative">
         <button
           type="button"
