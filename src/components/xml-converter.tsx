@@ -29,6 +29,7 @@ import { DocumentationPanel } from '@/components/documentation-panel'
 import { RealtimeMonitor } from '@/components/realtime-monitor'
 import { RumoConverterTab } from '@/components/rumo-converter-tab'
 import { VliConverterTab } from '@/components/vli-converter-tab'
+import { MrsConverterTab } from '@/components/mrs-converter-tab'
 import { UserProfileHeader } from '@/components/user-profile-header'
 import { LoginScreen } from '@/components/login-screen'
 import { useAuth } from '@/context/auth-context'
@@ -229,7 +230,7 @@ export function XMLConverter() {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(null)
   const [activeTab, setActiveTab] = useState<string>('list')
   const [converterMode, setConverterMode] = useState<
-    'xml-to-pdf' | 'pdf-to-xml' | 'mdf-x-excel' | 'mrs-guided' | 'conversor-resumo-rumo' | 'conversor-resumo-vli' | 'conference-tools' | 'documentation' | 'realtime-monitor'
+    'xml-to-pdf' | 'pdf-to-xml' | 'mdf-x-excel' | 'mrs-guided' | 'conversor-resumo-rumo' | 'conversor-resumo-vli' | 'conversor-resumo-mrs' | 'conference-tools' | 'documentation' | 'realtime-monitor'
   >('xml-to-pdf')
   const [mrsGuidedStep, setMrsGuidedStep] = useState<1 | 2 | 3>(1)
   const [mrsGuidedExcelFile, setMrsGuidedExcelFile] = useState<File | null>(null)
@@ -1649,7 +1650,7 @@ export function XMLConverter() {
 
   return (
     <div className='min-h-screen bg-background p-4 md:p-8'>
-      <div className={`mx-auto transition-all ${converterMode === 'mdf-x-excel' || converterMode === 'conversor-resumo-rumo' ? 'max-w-6xl xl:max-w-7xl' : 'max-w-5xl lg:max-w-6xl'}`}>
+      <div className={`mx-auto transition-all ${converterMode === 'mdf-x-excel' || converterMode === 'conversor-resumo-rumo' || converterMode === 'conversor-resumo-mrs' ? 'max-w-6xl xl:max-w-7xl' : 'max-w-5xl lg:max-w-6xl'}`}>
         {/* Header Principal com Perfil do Operador Firebase */}
         <div className='mb-6 flex flex-col sm:flex-row items-center justify-between gap-4 pb-4 border-b border-zinc-200/80 dark:border-zinc-800'>
           <div className='flex items-center gap-3 text-center sm:text-left'>
@@ -1758,6 +1759,28 @@ export function XMLConverter() {
               </div>
               <span className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
                 Desmembre CNPJ Dest.
+              </span>
+            </button>
+
+            <button
+              onClick={() => {
+                setConverterMode('conversor-resumo-mrs')
+                updatePresence('Resumo MRS')
+              }}
+              className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
+                converterMode === 'conversor-resumo-mrs'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 border-emerald-400 dark:border-emerald-500 shadow-xs ring-1 ring-emerald-400/30'
+                  : 'bg-transparent border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-white/50 dark:hover:bg-zinc-800/50'
+              }`}
+            >
+              <div className="flex items-center gap-2 mb-1 w-full">
+                <div className={`p-1.5 rounded-lg ${converterMode === 'conversor-resumo-mrs' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
+                  <FileSpreadsheet className="h-4 w-4" />
+                </div>
+                <span className="text-xs font-bold truncate">Resumo MRS</span>
+              </div>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
+                Excel & Desmembres
               </span>
             </button>
 
@@ -3131,6 +3154,11 @@ export function XMLConverter() {
         {/* Módulo Conversor Resumo VLI Preservado em Memória */}
         <div className={converterMode === 'conversor-resumo-vli' ? 'block' : 'hidden'}>
           <VliConverterTab loadedFiles={files} />
+        </div>
+
+        {/* Módulo Conversor Resumo MRS Preservado em Memória */}
+        <div className={converterMode === 'conversor-resumo-mrs' ? 'block' : 'hidden'}>
+          <MrsConverterTab loadedFiles={files} />
         </div>
 
         {/* Módulo MDF-e x EXCEL (Vagões) Preservado */}

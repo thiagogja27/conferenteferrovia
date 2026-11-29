@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx'
 import jsPDF from 'jspdf'
 import { normalizeVliWagonPlate, type VliExtractionResult } from '@/lib/vli-excel-parser'
+import type { MrsExtractionResult } from '@/lib/mrs-excel-parser'
 
 export interface ResumoItem {
   vagao: string
@@ -239,6 +240,38 @@ export function extractResumoItemsFromVli(vliResult: VliExtractionResult): Resum
 /**
  * Alinha a unidade do Peso Rateio quando o resumo está em toneladas (< 500) e o Sobre Rodas em kg (>= 500)
  */
+export function extractResumoItemsFromMrs(mrsResult: MrsExtractionResult): ResumoItem[] {
+  if (!mrsResult?.allRows?.length) return []
+
+  const desmembreSet = new Set(
+    (mrsResult.desmembreWagons || []).map((vagao) => sanitizeWagonPlate(vagao)).filter(Boolean)
+  )
+
+  return mrsResult.allRows.map((row) => {
+    const findRaw = (patterns: RegExp[]): string => {
+      for (const [key, value] of Object.entries(row.raw || {})) {
+        if (patterns.some((pattern) => pattern.test(key)) && value !== undefined && value !== null) {
+          const text = String(value).trim()
+          if (text) return text
+        }
+      }
+      return ''
+    }
+
+    const vagaClean = sanitizeWagonPlate(row.vagao)
+    return {
+      vagao: row.vagao,
+      mercadoria: findRaw([/mercadoria|produto|descricao/i]),
+      notaFiscal: row.nfe || findRaw([/^numero$|^nfe?$|nota_fiscal|numero_nf|numero_nfe|nro_nf|n.?fiscal/i]),
+      chaveNfe: (row.chaveNf || findRaw([/chave.*(nf|nfe|acesso)|chave_acesso/i])).replace(/\s/g, '').replace(/\D/g, ''),
+      dataNf: row.dataEmissao,
+      pesoRateio: row.pesoNotaVagao || row.bruto,
+      destinatarioNf: row.cnpjDestFormatted || row.cnpjDest,
+      isDesmembre: desmembreSet.has(vagaClean),
+    }
+  })
+}
+
 export function alignResumoRateioUnits(
   resumoRows: ResumoItem[],
   sobreRodasRows: SobreRodasRow[]

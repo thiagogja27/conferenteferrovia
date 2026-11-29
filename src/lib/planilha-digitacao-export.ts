@@ -6,6 +6,7 @@ import { parseMultiDanfePdf } from '@/lib/pdf-text-parser'
 import type { RumoExtractionResult } from '@/lib/rumo-pdf-parser'
 import { formatCnpj, normalizeVliWagonPlate, type VliExtractionResult } from '@/lib/vli-excel-parser'
 import { resolveDestinatarioCadastro } from '@/lib/cadastros-logisticos-service'
+import type { MrsExtractionResult } from '@/lib/mrs-excel-parser'
 
 export const PLANILHA_DIGITACAO_HEADERS = [
   'Vagão',
@@ -44,6 +45,7 @@ export interface PlanilhaDigitacaoRow {
 export interface LoadedNoteSummary {
   fileName: string
   chave: string
+  nfe?: string
   cfop: string
   destNome?: string
   destCnpj?: string
@@ -334,6 +336,51 @@ export function mapVliToDigitacaoRows(result: VliExtractionResult): PlanilhaDigi
   })
 }
 
+export function mapMrsToDigitacaoRows(result: MrsExtractionResult): PlanilhaDigitacaoRow[] {
+  if (!result?.allRows?.length) return []
+
+  const findRaw = (row: Record<string, unknown>, patterns: RegExp[]): string => {
+    for (const [key, value] of Object.entries(row || {})) {
+      if (patterns.some((pattern) => pattern.test(key)) && value !== undefined && value !== null) {
+        const text = String(value).trim()
+        if (text) return text
+      }
+    }
+    return ''
+  }
+
+  return result.allRows.map((row) => {
+    const chaveNf = normalizeChaveAcesso(
+      row.chaveNf || findRaw(row.raw, [/chave.*(nf|nfe|acesso)|chave_acesso/i])
+    )
+    const nfe = formatNfeSemZeros(
+      row.nfe || findRaw(row.raw, [/^numero$|^nfe?$|nota_fiscal|numero_nf|numero_nfe|nro_nf|n.?fiscal/i])
+    )
+    const rawMercadoria = findRaw(row.raw, [/mercadoria|produto|descricao/i])
+    const mercadoria = normalizeMercadoriaDigitacao(rawMercadoria)
+    const destinatarioRaw = findRaw(row.raw, [/destinatario(?!.*cnpj)|nome.*dest/i])
+    const cnpjDest = row.cnpjDestFormatted || resolveCnpjDest(row.cnpjDest || destinatarioRaw)
+    const { operacao, bp } = resolveOperacaoAndBp(mercadoria, destinatarioRaw, cnpjDest)
+
+    return {
+      vagao: row.vagao,
+      bruto: formatBrutoSemVirgula(row.bruto),
+      nfe,
+      dataNfe: row.dataEmissao,
+      rateio: parseExcelWeightValue(row.pesoNotaVagao),
+      chaveNf,
+      mercadoria,
+      fornecedor: findRaw(row.raw, [/fornecedor|remetente|emitente/i]),
+      operacao,
+      cnpjDest,
+      data: row.dataEmissao,
+      hora: '',
+      cfop: '',
+      bp,
+    }
+  })
+}
+
 /**
  * Extrai mapa Chave de Acesso (44 dígitos) -> CFOP a partir de notas já carregadas no sistema
  */
@@ -344,8 +391,11 @@ export function buildCfopMapFromExistingNotes(existingNotes: any[] = []): Map<st
     if (!note || note.error) continue
     const rawKey =
       note.nfeData?.chaveAcesso ||
+      note.nfeData?.chave ||
+      note.parsedData?.chaveAcesso ||
       note.parsedData?.chave ||
       note.chaveAcesso ||
+      note.chave ||
       ''
     let chave = normalizeChaveAcesso(rawKey)
 
@@ -368,6 +418,7 @@ export function buildCfopMapFromExistingNotes(existingNotes: any[] = []): Map<st
 
 function extractXmlNoteInfo(xmlText: string): {
   chave: string
+  nfe: string
   cfop: string
   destNome?: string
   destCnpj?: string
@@ -398,8 +449,11 @@ function extractXmlNoteInfo(xmlText: string): {
     ''
 
   const cfop = extractCfopFromNote({ nfeData, xmlContent: xmlText })
+  const nfeMatch = xmlText.match(/<(?:ns\d+:)?nNF[^>]*>([^<]+)<\/(?:ns\d+:)?nNF>/i)
+  const nfe = formatNfeSemZeros(nfeMatch?.[1] || nfeData?.numeroNFe || nfeData?.nfe || '')
   return {
     chave,
+    nfe,
     cfop: cfop && cfop !== '-' ? cfop : '',
     destNome,
     destCnpj,
@@ -415,8 +469,11 @@ export function buildNoteInfoMapFromExistingNotes(
     if (!note || note.error) continue
     const rawKey =
       note.nfeData?.chaveAcesso ||
+      note.nfeData?.chave ||
+      note.parsedData?.chaveAcesso ||
       note.parsedData?.chave ||
       note.chaveAcesso ||
+      note.chave ||
       ''
     let chave = normalizeChaveAcesso(rawKey)
 
@@ -517,9 +574,9 @@ export async function parseNotesForCfop(
     try {
       if (item.lowerName.endsWith('.xml')) {
         const xmlText = item.getText ? await item.getText() : new TextDecoder('utf-8').decode(await item.getBuffer())
-        const { chave, cfop, destNome, destCnpj } = extractXmlNoteInfo(xmlText)
+        const { chave, nfe, cfop, destNome, destCnpj } = extractXmlNoteInfo(xmlText)
         if (chave.length === 44) {
-          entries.push({ fileName: item.name, chave, cfop, destNome, destCnpj })
+          entries.push({ fileName: item.name, chave, nfe, cfop, destNome, destCnpj })
         } else {
           errors.push(`${item.name}: chave de acesso de 44 dígitos não encontrada no XML`)
         }
@@ -592,9 +649,17 @@ export async function parseNotesForCfop(
               sub.nfeData?.destinatario?.cpfCnpj ||
               sub.parsedData?.destCNPJ ||
               ''
+            const nfeRaw =
+              sub.nfeData?.numeroNFe ||
+              sub.nfeData?.nfe ||
+              sub.parsedData?.numeroNota ||
+              sub.parsedData?.nfe ||
+              sub.parsedData?.nf ||
+              ''
             entries.push({
               fileName: item.name,
               chave,
+              nfe: formatNfeSemZeros(String(nfeRaw || '')),
               cfop: cfopRaw && cfopRaw !== '-' ? cfopRaw : '',
               destNome,
               destCnpj,
@@ -624,19 +689,23 @@ export function applyDigitacaoInputsToRows(
     dataDigitacao?: string
     horaDigitacao?: string
     cfopByChave?: Map<string, string>
+    cfopByNfe?: Map<string, string>
     noteInfoByChave?: Map<string, { cfop?: string; destNome?: string; destCnpj?: string }>
   }
 ): PlanilhaDigitacaoRow[] {
   const customData = (options.dataDigitacao || '').trim()
   const customHora = (options.horaDigitacao || '').trim()
   const cfopMap = options.cfopByChave
+  const cfopNfeMap = options.cfopByNfe
   const noteInfoMap = options.noteInfoByChave
 
   return rows.map((row) => {
     const cleanChave = normalizeChaveAcesso(row.chaveNf)
     const noteInfo = cleanChave && noteInfoMap ? noteInfoMap.get(cleanChave) : undefined
+    const cleanNfe = formatNfeSemZeros(row.nfe)
     const matchedCfop =
       (cleanChave && cfopMap ? cfopMap.get(cleanChave) : undefined) ||
+      (cleanNfe && cfopNfeMap ? cfopNfeMap.get(cleanNfe) : undefined) ||
       noteInfo?.cfop ||
       row.cfop
 

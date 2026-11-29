@@ -181,15 +181,36 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
   }, [open, onClose])
 
   // Mapa unificado: notas já carregadas na aba principal + notas inseridas no modal
-  const { cfopByChave, noteInfoByChave, preloadedCount } = useMemo(() => {
+  const { cfopByChave, cfopByNfe, noteInfoByChave, preloadedCount } = useMemo(() => {
     const map = buildCfopMapFromExistingNotes(loadedNotes)
+    const nfeMap = new Map<string, string>()
     const infoMap = buildNoteInfoMapFromExistingNotes(loadedNotes)
     const initialSize = map.size
+
+    for (const note of loadedNotes) {
+      if (!note || note.error) continue
+      const nfeRaw =
+        note.nfeData?.numeroNFe ||
+        note.nfeData?.nfe ||
+        note.parsedData?.numeroNota ||
+        note.parsedData?.nfe ||
+        note.parsedData?.nf ||
+        note.numeroNFe ||
+        note.nfe ||
+        ''
+      const nfe = String(nfeRaw || '').replace(/\D/g, '').replace(/^0+/, '') || '0'
+      const cfop = buildCfopMapFromExistingNotes([note]).values().next().value as string | undefined
+      if (nfe !== '0' && cfop) nfeMap.set(nfe, cfop)
+    }
 
     for (const item of uploadedNotes) {
       if (!item.chave) continue
       if (item.cfop) {
         map.set(item.chave, item.cfop)
+        if (item.nfe) {
+          const nfe = item.nfe.replace(/\D/g, '').replace(/^0+/, '') || '0'
+          if (nfe !== '0') nfeMap.set(nfe, item.cfop)
+        }
       }
       const existing = infoMap.get(item.chave)
       infoMap.set(item.chave, {
@@ -201,6 +222,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
 
     return {
       cfopByChave: map,
+      cfopByNfe: nfeMap,
       noteInfoByChave: infoMap,
       preloadedCount: initialSize,
     }
@@ -212,9 +234,10 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       dataDigitacao,
       horaDigitacao,
       cfopByChave,
+      cfopByNfe,
       noteInfoByChave,
     })
-  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, noteInfoByChave])
+  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave])
 
   const matchStats = useMemo(() => {
     let withChave = 0
