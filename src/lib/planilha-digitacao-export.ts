@@ -5,7 +5,7 @@ import { extractPdfTextWithPdfJs, parsePdfClientSide } from '@/lib/client-pdf-pa
 import { parseMultiDanfePdf } from '@/lib/pdf-text-parser'
 import type { RumoExtractionResult } from '@/lib/rumo-pdf-parser'
 import { formatCnpj, normalizeVliWagonPlate, type VliExtractionResult } from '@/lib/vli-excel-parser'
-import { resolveDestinatarioCadastro } from '@/lib/cadastros-logisticos-service'
+import { resolveDestinatarioCadastro, resolveCustomTransbordoFromText } from '@/lib/cadastros-logisticos-service'
 import type { MrsExtractionResult } from '@/lib/mrs-excel-parser'
 
 export const PLANILHA_DIGITACAO_HEADERS = [
@@ -17,6 +17,7 @@ export const PLANILHA_DIGITACAO_HEADERS = [
   'Chave NF',
   'Mercadoria',
   'Fornecedor',
+  'Transbordo',
   'Operação',
   'CNPJ Dest.',
   'Data',
@@ -34,6 +35,7 @@ export interface PlanilhaDigitacaoRow {
   chaveNf: string
   mercadoria: string
   fornecedor: string
+  transbordo: string
   operacao: string
   cnpjDest: string
   data: string
@@ -49,6 +51,8 @@ export interface LoadedNoteSummary {
   cfop: string
   destNome?: string
   destCnpj?: string
+  transbordo?: string
+  transbordoCnpj?: string
 }
 
 export function normalizeChaveAcesso(raw?: string | null): string {
@@ -240,11 +244,140 @@ function findRawRowValue(rawRow: Record<string, any> | undefined, pattern: RegEx
   return val === undefined || val === null ? '' : String(val).trim()
 }
 
-export function mapRumoToDigitacaoRows(result: RumoExtractionResult): PlanilhaDigitacaoRow[] {
+function getTransbordoForChave(chaveNf: string, loadedNotes: any[] = []): TransbordoDigitacaoMatch | null {
+  const cleanKey = normalizeChaveAcesso(chaveNf)
+  if (cleanKey.length !== 44) return null
+
+  const note = loadedNotes.find((item) => {
+    if (!item || item.error) return false
+    let noteKey = normalizeChaveAcesso(
+      item.nfeData?.chaveAcesso ||
+      item.nfeData?.chave ||
+      item.parsedData?.chaveAcesso ||
+      item.parsedData?.chave ||
+      item.chaveAcesso ||
+      item.chave ||
+      ''
+    )
+    if (noteKey.length !== 44 && typeof item.xmlContent === 'string') {
+      const match = item.xmlContent.match(/<chNFe>\s*(\d{44})\s*<\/chNFe>|Id=["']NFe(\d{44})["']/i)
+      noteKey = match?.[1] || match?.[2] || ''
+    }
+    return noteKey === cleanKey
+  })
+
+  if (!note) return null
+  return resolveTransbordoForDigitacaoNote(note)
+}
+
+function getFornecedorTransbordoCnpj(chaveNf: string, loadedNotes: any[] = []): string {
+  return getTransbordoForChave(chaveNf, loadedNotes)?.cnpj || ''
+}
+
+export interface TransbordoDigitacaoMatch {
+  nome: string
+  cnpj: string
+}
+
+function extractInfCplTransbordoSection(text: string): string {
+  const marker = /(?:MERCADORIA\s+)?SOFRER[ÁA]?\s+TRANSBORDO\b/i
+  const match = marker.exec(text)
+  if (!match || match.index === undefined) return ''
+
+  const sectionStart = match.index
+  const remaining = text.slice(sectionStart, sectionStart + 1800)
+  const endMarker = /\b(?:REMESSA\s+PARA\s+FORMA[CÇ][AÃ]O|LOCAL\s+DE\s+DESCARGA|ATO\s+DECLARATORIO|CLASSIF(?:ICA[CÇ][AÃ]O)?|NOME\s+DO\s+MOTORISTA)\b/i
+  const endMatch = endMarker.exec(remaining.slice(match[0].length))
+  const sectionEnd = endMatch
+    ? match[0].length + (endMatch.index ?? 0)
+    : remaining.length
+
+  return remaining.slice(0, sectionEnd).trim()
+}
+
+export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
+  if (!note || note.error) return null
+
+  const names = [note.transbordo, note.nfeData?.transbordo, note.parsedData?.transbordo]
+    .filter((value): value is string =>
+      typeof value === 'string' && Boolean(value.trim()) && !/^n[aã]o informado$/i.test(value.trim())
+    )
+  const context = [
+    ...names,
+    note.transbordoCnpj,
+    note.nfeData?.informacoesComplementares,
+    note.parsedData?.infCpl,
+    note.rawSnippet,
+    note.xmlContent,
+  ].filter((value) => typeof value === 'string' && value.trim()).join(' ')
+  const complementaryText = [
+    note.nfeData?.informacoesComplementares,
+    note.parsedData?.infCpl,
+  ].find((value) => typeof value === 'string' && value.trim()) || ''
+  const explicitTransbordoSection = extractInfCplTransbordoSection(complementaryText)
+
+  const cadastro =
+    names.map((name) => resolveCustomTransbordoFromText(name)).find(Boolean) ||
+    (explicitTransbordoSection
+      ? resolveCustomTransbordoFromText(explicitTransbordoSection)
+      : resolveCustomTransbordoFromText(context))
+
+  if (!cadastro?.cnpj) return null
+  return { nome: cadastro.nome, cnpj: formatCnpj(cadastro.cnpj) }
+}
+
+function getTransbordoNoteInfo(
+  transbordo: unknown,
+  complementaryText: unknown,
+  xmlText?: unknown
+): { transbordo: string; transbordoCnpj: string } {
+  const rawName = typeof transbordo === 'string' ? transbordo.trim() : ''
+  const additionalText = typeof complementaryText === 'string' ? complementaryText : ''
+  const xml = typeof xmlText === 'string' ? xmlText : ''
+  const explicitTransbordoSection = extractInfCplTransbordoSection(additionalText)
+  const contextsToSearch = explicitTransbordoSection
+    ? [explicitTransbordoSection]
+    : [additionalText, xml]
+  const cadastro =
+    resolveCustomTransbordoFromText(rawName) ||
+    contextsToSearch.map((context) => resolveCustomTransbordoFromText(context)).find(Boolean)
+
+  return {
+    transbordo: cadastro?.nome || rawName,
+    transbordoCnpj: cadastro?.cnpj ? formatCnpj(cadastro.cnpj) : '',
+  }
+}
+
+function getDclTransbordoInfo(pdfText: string): { transbordo: string; transbordoCnpj: string } {
+  const dclStart = pdfText.search(/\bDCL\b/i)
+  if (dclStart < 0) return { transbordo: '', transbordoCnpj: '' }
+
+  const dclText = pdfText.slice(dclStart)
+  const originMatch = dclText.match(/(?:^|\n)\s*Origem\s*:\s*([^\r\n]+)/i)
+  const origin = originMatch?.[1]?.trim() || ''
+  let cadastro = origin ? resolveCustomTransbordoFromText(origin) : null
+
+  if (!cadastro) {
+    const expedidorMatch = dclText.match(
+      /\bExpedidor\s*:\s*([\s\S]*?)(?=\bRecebedor\s*:|\bDados de Carregamento\b|\bDocumentos Origin[aá]rios\b)/i
+    )
+    const cnpjMatch = expedidorMatch?.[1]?.match(/\bCNPJ\s*:\s*([\d.\-/]+)/i)
+    const expedidorCnpj = cnpjMatch?.[1]?.replace(/\D/g, '') || ''
+    if (expedidorCnpj) cadastro = resolveCustomTransbordoFromText(expedidorCnpj)
+  }
+
+  return {
+    transbordo: cadastro?.nome || origin,
+    transbordoCnpj: cadastro?.cnpj ? formatCnpj(cadastro.cnpj) : '',
+  }
+}
+
+export function mapRumoToDigitacaoRows(result: RumoExtractionResult, loadedNotes: any[] = []): PlanilhaDigitacaoRow[] {
   if (!result?.aoaData || result.aoaData.length <= 1) return []
 
   return result.aoaData.slice(1).map((r) => {
     const chaveNf = normalizeChaveAcesso(r[12])
+    const transbordoMatch = getTransbordoForChave(chaveNf, loadedNotes)
     const { data, hora } = splitDateAndTime(r[10])
     const mercadoria = normalizeMercadoriaDigitacao(r[9])
     const destinatarioRaw = (r[17] || '').trim()
@@ -259,7 +392,8 @@ export function mapRumoToDigitacaoRows(result: RumoExtractionResult): PlanilhaDi
       rateio: parseExcelWeightValue(r[15]),
       chaveNf,
       mercadoria,
-      fornecedor: '',
+      fornecedor: transbordoMatch?.cnpj || '',
+      transbordo: transbordoMatch?.nome || '',
       operacao,
       cnpjDest,
       data,
@@ -270,13 +404,14 @@ export function mapRumoToDigitacaoRows(result: RumoExtractionResult): PlanilhaDi
   })
 }
 
-export function mapVliToDigitacaoRows(result: VliExtractionResult): PlanilhaDigitacaoRow[] {
+export function mapVliToDigitacaoRows(result: VliExtractionResult, loadedNotes: any[] = []): PlanilhaDigitacaoRow[] {
   if (!result?.allRows || result.allRows.length === 0) return []
 
   const metaDt = splitDateAndTime(result.metadata.dataFim || result.metadata.dataInicio)
 
   return result.allRows.map((row) => {
     const chaveNf = normalizeChaveAcesso(row.chaveNf)
+    const transbordoMatch = getTransbordoForChave(chaveNf, loadedNotes)
 
     let rateioVal: string | number = ''
     if (row.rateioNumeric !== undefined && row.rateioNumeric > 0) {
@@ -325,7 +460,8 @@ export function mapVliToDigitacaoRows(result: VliExtractionResult): PlanilhaDigi
       rateio: rateioVal,
       chaveNf,
       mercadoria,
-      fornecedor: '',
+      fornecedor: transbordoMatch?.cnpj || '',
+      transbordo: transbordoMatch?.nome || '',
       operacao,
       cnpjDest,
       data: dataFinal,
@@ -336,7 +472,7 @@ export function mapVliToDigitacaoRows(result: VliExtractionResult): PlanilhaDigi
   })
 }
 
-export function mapMrsToDigitacaoRows(result: MrsExtractionResult): PlanilhaDigitacaoRow[] {
+export function mapMrsToDigitacaoRows(result: MrsExtractionResult, loadedNotes: any[] = []): PlanilhaDigitacaoRow[] {
   if (!result?.allRows?.length) return []
 
   const findRaw = (row: Record<string, unknown>, patterns: RegExp[]): string => {
@@ -353,6 +489,7 @@ export function mapMrsToDigitacaoRows(result: MrsExtractionResult): PlanilhaDigi
     const chaveNf = normalizeChaveAcesso(
       row.chaveNf || findRaw(row.raw, [/chave.*(nf|nfe|acesso)|chave_acesso/i])
     )
+    const transbordoMatch = getTransbordoForChave(chaveNf, loadedNotes)
     const nfe = formatNfeSemZeros(
       row.nfe || findRaw(row.raw, [/^numero$|^nfe?$|nota_fiscal|numero_nf|numero_nfe|nro_nf|n.?fiscal/i])
     )
@@ -370,7 +507,8 @@ export function mapMrsToDigitacaoRows(result: MrsExtractionResult): PlanilhaDigi
       rateio: parseExcelWeightValue(row.pesoNotaVagao),
       chaveNf,
       mercadoria,
-      fornecedor: findRaw(row.raw, [/fornecedor|remetente|emitente/i]),
+      fornecedor: transbordoMatch?.cnpj || '',
+      transbordo: transbordoMatch?.nome || '',
       operacao,
       cnpjDest,
       data: row.dataEmissao,
@@ -422,6 +560,8 @@ function extractXmlNoteInfo(xmlText: string): {
   cfop: string
   destNome?: string
   destCnpj?: string
+  transbordo?: string
+  transbordoCnpj?: string
 } {
   let nfeData: any = null
   try {
@@ -451,12 +591,18 @@ function extractXmlNoteInfo(xmlText: string): {
   const cfop = extractCfopFromNote({ nfeData, xmlContent: xmlText })
   const nfeMatch = xmlText.match(/<(?:ns\d+:)?nNF[^>]*>([^<]+)<\/(?:ns\d+:)?nNF>/i)
   const nfe = formatNfeSemZeros(nfeMatch?.[1] || nfeData?.numeroNFe || nfeData?.nfe || '')
+  const transbordoInfo = getTransbordoNoteInfo(
+    nfeData?.transbordo,
+    nfeData?.informacoesComplementares,
+    xmlText
+  )
   return {
     chave,
     nfe,
     cfop: cfop && cfop !== '-' ? cfop : '',
     destNome,
     destCnpj,
+    ...transbordoInfo,
   }
 }
 
@@ -574,20 +720,22 @@ export async function parseNotesForCfop(
     try {
       if (item.lowerName.endsWith('.xml')) {
         const xmlText = item.getText ? await item.getText() : new TextDecoder('utf-8').decode(await item.getBuffer())
-        const { chave, nfe, cfop, destNome, destCnpj } = extractXmlNoteInfo(xmlText)
+        const { chave, nfe, cfop, destNome, destCnpj, transbordo, transbordoCnpj } = extractXmlNoteInfo(xmlText)
         if (chave.length === 44) {
-          entries.push({ fileName: item.name, chave, nfe, cfop, destNome, destCnpj })
+          entries.push({ fileName: item.name, chave, nfe, cfop, destNome, destCnpj, transbordo, transbordoCnpj })
         } else {
           errors.push(`${item.name}: chave de acesso de 44 dígitos não encontrada no XML`)
         }
       } else if (item.lowerName.endsWith('.pdf')) {
         const buffer = await item.getBuffer()
         let subItems: Array<{ xml?: string | null; parsedData?: any; nfeData?: any }> = []
+        let documentTransbordoInfo = { transbordo: '', transbordoCnpj: '' }
 
         // Extrai localmente via pdfjs primeiro para não sobrecarregar o proxy com centenas de requisições HTTP
         try {
           const localRes = await extractPdfTextWithPdfJs(buffer)
           if (localRes?.text && localRes.text.trim().length > 10) {
+            documentTransbordoInfo = getDclTransbordoInfo(localRes.text)
             const { items, xml, data } = parseMultiDanfePdf(localRes.text, item.name, localRes.pages || [])
             const mappedItems = (items || []).map((it) => {
               let nfeData = null
@@ -618,6 +766,18 @@ export async function parseNotesForCfop(
         )
         if (!hasValidLocalKey) {
           const pdfRes = await parsePdfClientSide(buffer, item.name)
+          const childPdfContext = (pdfRes?.items || [])
+            .map((sub: any) => [
+              sub.nfeData?.informacoesComplementares,
+              sub.parsedData?.infCpl,
+              sub.xml,
+            ].filter(Boolean).join(' '))
+            .filter(Boolean)
+            .join(' ')
+          const fallbackTransbordoInfo = getDclTransbordoInfo(childPdfContext)
+          if (fallbackTransbordoInfo.transbordoCnpj) {
+            documentTransbordoInfo = fallbackTransbordoInfo
+          }
           subItems =
             Array.isArray(pdfRes?.items) && pdfRes.items.length > 0
               ? pdfRes.items
@@ -649,6 +809,14 @@ export async function parseNotesForCfop(
               sub.nfeData?.destinatario?.cpfCnpj ||
               sub.parsedData?.destCNPJ ||
               ''
+            const childDclContext = [
+              sub.nfeData?.informacoesComplementares,
+              sub.parsedData?.infCpl,
+              sub.xml,
+            ].filter(Boolean).join(' ')
+            const transbordoInfo = documentTransbordoInfo.transbordoCnpj
+              ? documentTransbordoInfo
+              : getDclTransbordoInfo(childDclContext)
             const nfeRaw =
               sub.nfeData?.numeroNFe ||
               sub.nfeData?.nfe ||
@@ -663,6 +831,7 @@ export async function parseNotesForCfop(
               cfop: cfopRaw && cfopRaw !== '-' ? cfopRaw : '',
               destNome,
               destCnpj,
+              ...transbordoInfo,
             })
             foundAny = true
           }
@@ -691,6 +860,7 @@ export function applyDigitacaoInputsToRows(
     cfopByChave?: Map<string, string>
     cfopByNfe?: Map<string, string>
     noteInfoByChave?: Map<string, { cfop?: string; destNome?: string; destCnpj?: string }>
+    transbordoNotes?: any[]
   }
 ): PlanilhaDigitacaoRow[] {
   const customData = (options.dataDigitacao || '').trim()
@@ -698,6 +868,7 @@ export function applyDigitacaoInputsToRows(
   const cfopMap = options.cfopByChave
   const cfopNfeMap = options.cfopByNfe
   const noteInfoMap = options.noteInfoByChave
+  const transbordoNotes = options.transbordoNotes || []
 
   return rows.map((row) => {
     const cleanChave = normalizeChaveAcesso(row.chaveNf)
@@ -728,6 +899,8 @@ export function applyDigitacaoInputsToRows(
       data: customData || row.data,
       hora: customHora || row.hora,
       cfop: matchedCfop || '',
+      fornecedor: getFornecedorTransbordoCnpj(cleanChave, transbordoNotes) || row.fornecedor,
+      transbordo: getTransbordoForChave(cleanChave, transbordoNotes)?.nome || row.transbordo,
       operacao,
       bp,
     }
@@ -750,7 +923,8 @@ export function exportPlanilhaDigitacaoExcel(
       r.rateio,
       r.chaveNf || '',
       r.mercadoria || '',
-      '',
+      r.fornecedor || '',
+      r.transbordo || '',
       r.operacao || '',
       r.cnpjDest || '',
       r.data || '',

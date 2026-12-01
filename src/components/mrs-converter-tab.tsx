@@ -170,7 +170,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
           <PlanilhaDigitacaoModal
             open={isDigitacaoModalOpen}
             onClose={() => setIsDigitacaoModalOpen(false)}
-            rows={mapMrsToDigitacaoRows(activeResult)}
+            rows={mapMrsToDigitacaoRows(activeResult, loadedFiles)}
             baseFileName={activeFileName.replace(/\.[^.]+$/, '') || activeResult.outputFileName}
             sourceLabel="Resumo MRS"
             loadedNotes={loadedFiles}

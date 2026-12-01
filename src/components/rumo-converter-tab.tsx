@@ -1282,7 +1282,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
         <PlanilhaDigitacaoModal
           open={isDigitacaoModalOpen}
           onClose={() => setIsDigitacaoModalOpen(false)}
-          rows={mapRumoToDigitacaoRows(activeResult)}
+          rows={mapRumoToDigitacaoRows(activeResult, loadedFiles)}
           baseFileName={activeResult.trainName || activeResult.prefixo || activeResult.outputFileName}
           sourceLabel="Resumo Rumo"
           loadedNotes={loadedFiles}

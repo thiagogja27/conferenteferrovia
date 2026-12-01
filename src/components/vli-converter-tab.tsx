@@ -695,7 +695,7 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
         <PlanilhaDigitacaoModal
           open={isDigitacaoModalOpen}
           onClose={() => setIsDigitacaoModalOpen(false)}
-          rows={mapVliToDigitacaoRows(activeResult)}
+          rows={mapVliToDigitacaoRows(activeResult, loadedFiles)}
           baseFileName={activeResult.metadata.prefixoTrem || activeResult.outputFileName}
           sourceLabel="Resumo VLI"
           loadedNotes={loadedFiles}

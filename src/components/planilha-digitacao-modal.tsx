@@ -22,6 +22,7 @@ import {
   exportPlanilhaDigitacaoExcel,
   normalizeChaveAcesso,
   parseNotesForCfop,
+  resolveTransbordoForDigitacaoNote,
 } from '@/lib/planilha-digitacao-export'
 
 interface PlanilhaDigitacaoModalProps {
@@ -236,8 +237,9 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       cfopByChave,
       cfopByNfe,
       noteInfoByChave,
+      transbordoNotes: [...loadedNotes, ...uploadedNotes],
     })
-  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave])
+  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave, loadedNotes, uploadedNotes])
 
   const matchStats = useMemo(() => {
     let withChave = 0
@@ -254,6 +256,16 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       missingCfop: Math.max(0, enrichedRows.length - matchedCfop),
     }
   }, [enrichedRows])
+
+  const transbordoMatches = useMemo(() => {
+    const matchesByCnpj = new Map<string, { nome: string; cnpj: string }>()
+    for (const note of [...loadedNotes, ...uploadedNotes]) {
+      const match = resolveTransbordoForDigitacaoNote(note)
+      if (match) matchesByCnpj.set(match.cnpj.replace(/\D/g, ''), match)
+    }
+    return [...matchesByCnpj.values()]
+  }, [loadedNotes, uploadedNotes])
+  const hasNotesForLookup = loadedNotes.length > 0 || uploadedNotes.length > 0
 
   const handleFilesSelected = async (fileList: FileList | File[] | null) => {
     if (!fileList) return
@@ -510,7 +522,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                   <>
                     <RefreshCw className="h-7 w-7 text-sky-600 animate-spin" />
                     <p className="text-xs font-semibold text-sky-700 dark:text-sky-300">
-                      Lendo notas e extraindo CFOPs ({progressInfo?.current || 0}/{progressInfo?.total || 0})...
+                      Lendo notas: extraindo CFOP e procurando transbordo cadastrado ({progressInfo?.current || 0}/{progressInfo?.total || 0})...
                     </p>
                     {progressInfo?.fileName && (
                       <span className="text-[11px] font-mono text-zinc-500 truncate max-w-md">
@@ -525,7 +537,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                       Arraste arquivos XML, PDF (DANFE), ZIP ou pastas das notas aqui
                     </div>
                     <p className="text-[11px] text-zinc-500 max-w-md">
-                      O sistema comparará as chaves de acesso das notas com o resumo para preencher automaticamente o <strong>CFOP</strong> de cada item.
+                      O sistema compara as chaves de acesso para preencher o <strong>CFOP</strong> e procura transbordos cadastrados nos arquivos para preencher <strong>Fornecedor</strong>.
                     </p>
                     <div className="flex items-center gap-2 mt-1 flex-wrap justify-center">
                       <Button
@@ -595,6 +607,29 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
               </div>
             </div>
 
+            <div className={`rounded-lg border p-3 ${transbordoMatches.length > 0 ? 'border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/20' : 'border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/20'}`}>
+              <p className={`flex items-center gap-1.5 text-xs font-bold ${transbordoMatches.length > 0 ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}`}>
+                {transbordoMatches.length > 0 ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                Transbordos encontrados no cadastro
+              </p>
+              {transbordoMatches.length > 0 ? (
+                <ul className="mt-2 space-y-1 text-xs text-zinc-700 dark:text-zinc-300">
+                  {transbordoMatches.map((match) => (
+                    <li key={match.cnpj} className="flex flex-wrap justify-between gap-x-4">
+                      <span>{match.nome}</span>
+                      <span className="font-mono">{match.cnpj}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  {hasNotesForLookup
+                    ? 'Nenhum transbordo cadastrado foi encontrado nos arquivos. Fornecedor ficará vazio.'
+                    : 'Envie as notas para verificar se há transbordo cadastrado.'}
+                </p>
+              )}
+            </div>
+
             {/* Prévia compacta */}
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 overflow-x-auto max-h-48 overflow-y-auto">
               <table className="min-w-full text-[11px] divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -602,6 +637,8 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                   <tr>
                     <th className="px-2.5 py-2 text-left">Vagão</th>
                     <th className="px-2.5 py-2 text-left">NFe</th>
+                    <th className="px-2.5 py-2 text-left">Fornecedor</th>
+                    <th className="px-2.5 py-2 text-left">Transbordo</th>
                     <th className="px-2.5 py-2 text-left">Mercadoria</th>
                     <th className="px-2.5 py-2 text-left">Operação</th>
                     <th className="px-2.5 py-2 text-center">BP</th>
@@ -615,6 +652,8 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                     <tr key={idx} className="bg-white dark:bg-zinc-900">
                       <td className="px-2.5 py-1.5 font-bold whitespace-nowrap">{r.vagao || '-'}</td>
                       <td className="px-2.5 py-1.5 whitespace-nowrap">{r.nfe || '-'}</td>
+                      <td className="px-2.5 py-1.5 whitespace-nowrap">{r.fornecedor || '-'}</td>
+                      <td className="px-2.5 py-1.5 whitespace-nowrap">{r.transbordo || '-'}</td>
                       <td className="px-2.5 py-1.5 whitespace-nowrap font-sans font-medium">{r.mercadoria || '-'}</td>
                       <td className="px-2.5 py-1.5 whitespace-nowrap font-sans">
                         {r.operacao ? (
@@ -641,7 +680,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                   ))}
                   {enrichedRows.length > 50 && (
                     <tr>
-                      <td colSpan={8} className="px-2.5 py-1.5 text-center text-zinc-500 font-sans">
+                      <td colSpan={10} className="px-2.5 py-1.5 text-center text-zinc-500 font-sans">
                         ... e mais {enrichedRows.length - 50} linha(s) na exportação Excel completa.
                       </td>
                     </tr>
@@ -655,7 +694,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
         {/* Rodapé */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/60">
           <span className="text-[11px] text-zinc-500 hidden sm:inline">
-            Colunas: Vagão, Bruto, NFe, Data NFe, Rateio, Chave NF, Mercadoria, Fornecedor, Operação, CNPJ Dest., Data, Hora, CFOP, BP
+            Colunas: Vagão, Bruto, NFe, Data NFe, Rateio, Chave NF, Mercadoria, Fornecedor, Transbordo, Operação, CNPJ Dest., Data, Hora, CFOP, BP
           </span>
           <div className="flex items-center gap-2 ml-auto">
             <Button

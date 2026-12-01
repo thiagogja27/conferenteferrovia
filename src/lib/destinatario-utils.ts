@@ -38,6 +38,7 @@ export function isInvalidRecipientName(name?: string): boolean {
   // Se for UF + Inscrição Estadual (ex: "MG 3448766990054", "SP 123456789") ou apenas dígitos
   if (/^[A-Z]{2}\s+\d{6,16}$/i.test(trimmed)) return true
   if (/^\d{6,16}$/.test(trimmed.replace(/\s+/g, ''))) return true
+  if (/^\d{2}\.?\d{3}-?\d{3}$/.test(trimmed)) return true
   if (/^(?:N[ÃA]O\s+INFORMAD[OA]|SEM\s+(?:CNPJ|CPF)|DESTINAT[ÁA]RIO\s+N[ÃA]O\s+IDENTIFICAD[OA])$/i.test(trimmed)) return true
   if (
     /^(?:NOME|RAZ[ÃA]O|SOCIAL|DESTINAT|REMETENT|ENDERE|BAIRRO|MUNIC|CNPJ|CPF|CEP|INSC|UF|TELEFONE|FONE|DATA|CÁLCULO|CALCULO|VALOR|QUANTIDADE|ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO|VOLUMES|TRANSPORTADOR|FRETE|BASE|-?ENTRADA|-?SA[IÍ]DA|DOCUMENTOAUXILIAR)/i.test(
@@ -56,6 +57,8 @@ export function sanitizeDestinatarioNome(
   fallbackEmitNome?: string,
   fallbackEmitCnpj?: string
 ): string {
+  const rawName = (rawNome || '').trim()
+  const isCepOnly = /^\d{2}\.?\d{3}-?\d{3}$/.test(rawName)
   let nome = (rawNome || '')
     .trim()
     .replace(
@@ -78,6 +81,11 @@ export function sanitizeDestinatarioNome(
 
   const cnpjClean = (rawCnpj || '').replace(/\D/g, '')
   const emitCnpjClean = (fallbackEmitCnpj || '').replace(/\D/g, '')
+  const isSameCnpjAsEmitter = Boolean(
+    cnpjClean &&
+    emitCnpjClean &&
+    (cnpjClean === emitCnpjClean || cnpjClean.slice(0, 8) === emitCnpjClean.slice(0, 8))
+  )
 
   // Se o destinatário não foi identificado no campo OU é o mesmo do remetente
   // (ex: notas onde o cabeçalho é REMETENTE/DESTINATÁRIO ou DESTINATÁRIO/REMETENTE, ou remessas/transferências entre filiais)
@@ -86,9 +94,9 @@ export function sanitizeDestinatarioNome(
     nome.length < 3 ||
     isInvalidRecipientName(nome) ||
     nome === 'DESTINATARIO NAO IDENTIFICADO' ||
-    (cnpjClean && emitCnpjClean && (cnpjClean === emitCnpjClean || cnpjClean.slice(0, 8) === emitCnpjClean.slice(0, 8)))
+    isSameCnpjAsEmitter
 
-  if (isSameCompanyOrEmpty) {
+  if (isSameCompanyOrEmpty && (!cnpjClean || isSameCnpjAsEmitter) && !isCepOnly) {
     if (emitCnpjClean.startsWith('60498706')) {
       return 'CARGILL AGRICOLA SA'
     }
@@ -101,6 +109,14 @@ export function sanitizeDestinatarioNome(
         return cleanEmit.toUpperCase()
       }
     }
+  }
+
+  if (cnpjClean.length === 14 && !isCarrierCnpj(cnpjClean) && !isSameCnpjAsEmitter) {
+    return 'CNPJ NÃO CADASTRADO'
+  }
+
+  if (isCepOnly) {
+    return 'CNPJ NÃO CADASTRADO'
   }
 
   if (

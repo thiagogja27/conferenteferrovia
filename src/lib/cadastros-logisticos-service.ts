@@ -1482,9 +1482,12 @@ export function matchSavedNoteDestinatario(
  * 2. Nome do transbordo ou cidade
  * 3. Aliases/palavras-chave específicas configuradas pelo usuário
  */
-export function matchTransbordoFromText(text?: string): string | null {
+function findTransbordoInList(
+  text: string | undefined,
+  transbordos: CadastroTransbordo[]
+): CadastroTransbordo | null {
   if (!text) return null
-  const allTrans = getAllTransbordos().filter((t) => t.ativo !== false)
+  const allTrans = transbordos.filter((t) => t.ativo !== false)
   const normText = normalizeSearch(text)
 
   // 1. Procura por CNPJ de transbordos cadastrados (customizados e padrão)
@@ -1493,13 +1496,13 @@ export function matchTransbordoFromText(text?: string): string | null {
       const clean = cleanDigits(t.cnpj)
       if (clean && clean.length >= 8) {
         if (normText.includes(clean)) {
-          return t.nome
+          return t
         }
         // formato pontuado
         if (clean.length === 14) {
           const fmt = `${clean.slice(0, 2)}.${clean.slice(2, 5)}.${clean.slice(5, 8)}/${clean.slice(8, 12)}-${clean.slice(12, 14)}`
           if (normText.includes(fmt)) {
-            return t.nome
+            return t
           }
         }
       }
@@ -1514,7 +1517,7 @@ export function matchTransbordoFromText(text?: string): string | null {
       const escaped = nomeNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const regex = new RegExp(`(?:TRANSBORDO|LOCAL|CIDADE|EM|NO|NA)?\\s*\\b${escaped}\\b`, 'i')
       if (regex.test(normText)) {
-        return t.nome
+        return t
       }
     }
 
@@ -1525,7 +1528,7 @@ export function matchTransbordoFromText(text?: string): string | null {
           const escaped = aliasNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
           const regex = new RegExp(`\\b${escaped}\\b`, 'i')
           if (regex.test(normText)) {
-            return t.nome
+            return t
           }
         }
       }
@@ -1538,11 +1541,23 @@ export function matchTransbordoFromText(text?: string): string | null {
         const escaped = cidNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         const regex = new RegExp(`(?:TRANSBORDO|SOFRERA\\s+TRANSBORDO)\\s*[:=-]?\\s*.*?\\b${escaped}\\b`, 'i')
         if (regex.test(normText)) {
-          return t.nome
+          return t
         }
       }
     }
   }
 
   return null
+}
+
+export function resolveTransbordoFromText(text?: string): CadastroTransbordo | null {
+  return findTransbordoInList(text, getAllTransbordos())
+}
+
+export function resolveCustomTransbordoFromText(text?: string): CadastroTransbordo | null {
+  return findTransbordoInList(text, getCustomTransbordos())
+}
+
+export function matchTransbordoFromText(text?: string): string | null {
+  return resolveTransbordoFromText(text)?.nome || null
 }
