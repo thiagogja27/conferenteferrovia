@@ -80,7 +80,7 @@ export interface PDFDanfeItem {
 
 function extractDanfeProductSection(text: string): string {
   const startMatch = text.match(
-    /DADOS\s+(?:DOS?\s+)?PRODUTOS(?:\s*\/\s*SERVI[CÇ]OS?)?|PROD\/SERV|DESCRI[CÇ][AÃ]O\s+(?:DOS\s+)?PRODUTOS(?:\s*\/\s*SERVI[CÇ]OS?)?/i
+    /DADOS\s+DO(?:S)?\s+PRODUTO(?:S)?(?:\s*\/\s*SERVI[CÇ]OS?)?|PROD\/SERV|DESCRI[CÇ][AÃ]O\s+DO(?:S)?\s+PRODUTO(?:S)?(?:\s*\/\s*SERVI[CÇ]OS?)?/i
   );
   if (!startMatch || startMatch.index === undefined) return '';
 
@@ -830,6 +830,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   let prodCodigo = '000000000020000011';
   let prodCFOP = '5504';
   let prodNCM = '';
+  let prodNome = '';
 
   // Valor Total da Nota
   const vNFMatch = cleanedText.match(/(?:VALOR TOTAL DA NOTA|VALOR TOTAL DOS PRODUTOS|VALOR TOTAL)[^\d]{1,20}(\d[\d\.]*,\d{2})/i);
@@ -936,10 +937,31 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     }
   }
 
-  // 2. Extração Específica de Linhas de Produto na DANFE inteira
+  // 2. Extração da descrição e do NCM apenas na seção de produtos
   // Busca 1: Linha completa de produto com código, descrição, NCM, CFOP, Unidade, Quantidade, Valor Unitário, Valor Total
   // Ex: "2P ACUCAR VHP 17011400 5504 TON 47,02 1.557,99 73.256,73"
   // Ex: "2P ACUCAR VHP 17011400 041 5504 TON 47,62 1.557,99 74.191,53"
+  const productSection = extractDanfeProductSection(text);
+  const productRowPattern = /(?:([A-Z0-9]{1,20})\s+)?([A-ZÀ-Ú0-9\s\.\,\-\/\*]{3,60}?)\s+(\d{4}\.?\d{2}\.?\d{2}|\d{8})\s+(?:\d{2,4}\s+)?(\d{4})\s+(TON|TONELADA|TONELADAS|KG|KGS|QUILOGRAMA|SC|SAC|SACO|SACOS|UN|UND|UNID|UNIDADE|TO|T)\s+(\d{1,3}(?:\.\d{3})+,\d{1,4}|\b\d+,\d{1,4}\b|\b\d{1,3}(?:\.\d{3})+\b|\b\d+\.\d{1,4}\b)(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?/i;
+  const productRowMatch = productSection
+    .split(/[\r\n]+/)
+    .map((line) => line.trim().match(productRowPattern))
+    .find(Boolean);
+  if (productRowMatch) {
+    if (productRowMatch[1]) prodCodigo = productRowMatch[1].trim();
+    prodNome = productRowMatch[2].trim();
+    prodNCM = productRowMatch[3].replace(/\./g, '').trim();
+    prodCFOP = productRowMatch[4].trim();
+    const unit = productRowMatch[5].trim().toUpperCase();
+    prodUCom = (unit.startsWith('TON') || unit === 'TO' || unit === 'T') ? 'TON' : unit;
+    prodQCom = parseFloat(cleanNumeric(productRowMatch[6]));
+    if (productRowMatch[8]) {
+      const total = parseFloat(cleanNumeric(productRowMatch[8]));
+      if (total > 0) prodVProd = total;
+    }
+  }
+
+  // Retém a extração de quantidades para layouts de PDF que quebram a linha do item.
   const lines = cleanedText.split(/[\r\n]+/);
   for (const line of lines) {
     const trimmedLine = line.trim();
@@ -949,7 +971,6 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     const rowMatch = trimmedLine.match(/(?:([A-Z0-9]{1,20})\s+)?([A-ZÀ-Ú0-9\s\.\,\-\/\*]{3,60}?)\s+(\d{4}\.?\d{2}\.?\d{2}|\d{8})\s+(?:\d{2,4}\s+)?(\d{4})\s+(TON|TONELADA|TONELADAS|KG|KGS|QUILOGRAMA|SC|SAC|SACO|SACOS|UN|UND|UNID|UNIDADE|TO|T)\s+(\d{1,3}(?:\.\d{3})+,\d{1,4}|\b\d+,\d{1,4}\b|\b\d{1,3}(?:\.\d{3})+\b|\b\d+\.\d{1,4}\b)(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?/i);
     if (rowMatch) {
       if (rowMatch[1]) prodCodigo = rowMatch[1].trim();
-      if (rowMatch[3]) prodNCM = rowMatch[3].replace(/\./g, '').trim();
       if (rowMatch[4]) prodCFOP = rowMatch[4].trim();
       if (rowMatch[5]) {
         const u = rowMatch[5].trim().toUpperCase();
@@ -1051,28 +1072,23 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
 
   // Produto Nome
   const textUpper = text.toUpperCase();
-  let prodNome = '';
-  const productSection = extractDanfeProductSection(text);
-  const ncmMatch = (
-    productSection.match(/\b((?:1701|1005|1201|2304)[.\s-]?\d{2}[.\s-]?\d{2}|\d{8})\b/i)
-    || cleanedText.match(/\b((?:1701|1005|1201|2304)[.\s-]?\d{2}[.\s-]?\d{2}|\d{8})\b/i)
-  );
-  if (ncmMatch?.[1]) {
-    prodNCM = ncmMatch[1].replace(/\D/g, '');
+  if (!prodNCM) {
+    const ncmMatch = productSection.match(/\b(\d{4}[.\s-]?\d{2}[.\s-]?\d{2}|\d{8})\b/i);
+    if (ncmMatch?.[1]) prodNCM = ncmMatch[1].replace(/\D/g, '');
   }
-
-  // O NCM é a referência principal, inclusive em DANFEs com campos verticais.
-  if (prodNCM.startsWith('2304')) {
-    prodNome = 'FARELO DE SOJA';
-  } else if (prodNCM.startsWith('1701')) {
-    prodNome = 'ACUCAR BRUTO, DE CANA, SEM ADICAO DE AROMATIZANTES OU DE CORANTES, TIPO VHP';
-  } else if (prodNCM.startsWith('1201')) {
-    prodNome = 'SOJA EM GRAOS';
-  } else if (prodNCM.startsWith('1005')) {
-    prodNome = 'MILHO EM GRAOS';
+  if (!prodNome && prodNCM) {
+    const ncmPosition = productSection.indexOf(prodNCM);
+    const textBeforeNcm = productSection.slice(0, ncmPosition);
+    const candidateLine = textBeforeNcm.split(/[\r\n]+/).reverse().find((line) => {
+      const cleanLine = line.trim();
+      return cleanLine.length > 0 &&
+        !/C[ÓO]D\.?\s*PRODUTO|DESCRI[CÇ][AÃ]O|NCM\s*\/?\s*SH|CST|CFOP|UN\.?\s|QTD\.?|VALOR|AL[IÍ]Q/i.test(cleanLine) &&
+        !/^[A-Z0-9]{1,20}$/i.test(cleanLine)
+    })?.trim()
+    if (candidateLine) {
+      prodNome = candidateLine.replace(/^(?=[A-Z0-9]*\d)[A-Z0-9]{1,20}\s+/i, '').trim()
+    }
   }
-
-  if (!prodNome) prodNome = 'OUTRO';
 
   prodCFOP = '5504';
   const cfopMatch = text.match(/\b(5504|5502|6505|5505|5102|6102|5905|6905)\b/);

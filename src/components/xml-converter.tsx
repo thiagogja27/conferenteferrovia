@@ -1156,6 +1156,7 @@ export function XMLConverter() {
         "Valor Total (R$)",
         "Terminal de Entrega",
         "Transbordo",
+        "CNPJ Transbordo",
         "Retirada",
         "Tipo Produto"
       ];
@@ -1184,7 +1185,8 @@ export function XMLConverter() {
         "Status Conferência IA",
         "Valor Total (R$)",
         "Terminal de Entrega",
-        "Transbordo"
+        "Transbordo",
+        "CNPJ Transbordo"
       ];
 
       const aiReportHeaders = [
@@ -1271,6 +1273,7 @@ export function XMLConverter() {
 
           const terminalEntrega = details.terminal && details.terminal !== "Não Informado" ? details.terminal : (file.nfeData.terminalEntrega || "Não Informado");
           const transbordo = details.transbordo && details.transbordo !== "Não Informado" ? details.transbordo : (file.nfeData.transbordo || "Não Informado");
+          const transbordoCnpj = details.transbordoCnpj || "-";
           const retirada = details.retirada || file.nfeData.retirada || "-";
           const tipoProduto = details.produto || file.nfeData.tipoProduto || "-";
           const cfop = details.cfop && details.cfop !== "-" ? details.cfop : extractCfopFromNote(file);
@@ -1303,6 +1306,7 @@ export function XMLConverter() {
             file.nfeData.impostos.valorTotal,
             terminalEntrega,
             transbordo,
+            transbordoCnpj,
             retirada,
             tipoProduto
           ];
@@ -1334,7 +1338,8 @@ export function XMLConverter() {
               statusIaExport,
               file.nfeData.impostos.valorTotal,
               terminalEntrega,
-              transbordo
+              transbordo,
+              transbordoCnpj
             ]);
           }
         }

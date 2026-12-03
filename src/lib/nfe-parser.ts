@@ -134,9 +134,19 @@ export interface NFEData {
   informacoesFisco: string
 }
 
+function getElementsByLocalName(context: Document | Element, tagName: string): Element[] {
+  const expectedName = tagName.toLowerCase()
+  const exactMatches = Array.from(context.getElementsByTagName(tagName))
+  if (exactMatches.length > 0) return exactMatches
+
+  return Array.from(context.getElementsByTagName("*")).filter((element) =>
+    (element.localName || element.tagName.split(":").pop() || "").toLowerCase() === expectedName
+  )
+}
+
 function getTextContent(doc: Document, tagName: string, parent?: Element): string {
   const context = parent || doc
-  const elements = context.getElementsByTagName(tagName)
+  const elements = getElementsByLocalName(context, tagName)
   if (elements.length > 0 && elements[0].textContent) {
     return elements[0].textContent.trim()
   }
@@ -163,9 +173,9 @@ export function parseNFE(xmlString: string): NFEData {
   const doc = parser.parseFromString(xmlString, "text/xml")
 
   // Detectar tipo de documento
-  const isNFe = doc.getElementsByTagName("NFe").length > 0 || doc.getElementsByTagName("nfeProc").length > 0
+  const isNFe = getElementsByLocalName(doc, "NFe").length > 0 || getElementsByLocalName(doc, "nfeProc").length > 0
   const isNFSe =
-    doc.getElementsByTagName("CompNfse").length > 0 || doc.getElementsByTagName("Nfse").length > 0
+    getElementsByLocalName(doc, "CompNfse").length > 0 || getElementsByLocalName(doc, "Nfse").length > 0
 
   const tipo = isNFe ? "NFe" : isNFSe ? "NFSe" : "Desconhecido"
 
@@ -180,32 +190,32 @@ export function parseNFE(xmlString: string): NFEData {
 
 function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFEData {
   // Identificação
-  const ide = doc.getElementsByTagName("ide")[0]
-  const emit = doc.getElementsByTagName("emit")[0]
-  const dest = doc.getElementsByTagName("dest")[0]
-  const total = doc.getElementsByTagName("total")[0]
-  const transp = doc.getElementsByTagName("transp")[0]
-  const cobr = doc.getElementsByTagName("cobr")[0]
-  const infAdic = doc.getElementsByTagName("infAdic")[0]
-  const protNFe = doc.getElementsByTagName("protNFe")[0]
+  const ide = getElementsByLocalName(doc, "ide")[0]
+  const emit = getElementsByLocalName(doc, "emit")[0]
+  const dest = getElementsByLocalName(doc, "dest")[0]
+  const total = getElementsByLocalName(doc, "total")[0]
+  const transp = getElementsByLocalName(doc, "transp")[0]
+  const cobr = getElementsByLocalName(doc, "cobr")[0]
+  const infAdic = getElementsByLocalName(doc, "infAdic")[0]
+  const protNFe = getElementsByLocalName(doc, "protNFe")[0]
 
   // Parse itens
-  const dets = doc.getElementsByTagName("det")
+  const dets = getElementsByLocalName(doc, "det")
   const itens: NFEData["itens"] = []
 
   for (let i = 0; i < dets.length; i++) {
     const det = dets[i]
-    const prod = det.getElementsByTagName("prod")[0]
-    const imposto = det.getElementsByTagName("imposto")[0]
-    const icms = imposto?.getElementsByTagName("ICMS")[0]
-    const ipi = imposto?.getElementsByTagName("IPI")[0]
+    const prod = getElementsByLocalName(det, "prod")[0]
+    const imposto = getElementsByLocalName(det, "imposto")[0]
+    const icms = imposto ? getElementsByLocalName(imposto, "ICMS")[0] : undefined
+    const ipi = imposto ? getElementsByLocalName(imposto, "IPI")[0] : undefined
     
     // Encontrar o elemento ICMS específico (ICMS00, ICMS10, etc)
     let icmsElement: Element | undefined
     if (icms) {
       const icmsTypes = ["ICMS00", "ICMS10", "ICMS20", "ICMS30", "ICMS40", "ICMS41", "ICMS50", "ICMS51", "ICMS60", "ICMS70", "ICMS90", "ICMSSN101", "ICMSSN102", "ICMSSN201", "ICMSSN202", "ICMSSN500", "ICMSSN900"]
       for (const icmsType of icmsTypes) {
-        const found = icms.getElementsByTagName(icmsType)[0]
+        const found = getElementsByLocalName(icms, icmsType)[0]
         if (found) {
           icmsElement = found
           break
@@ -216,7 +226,7 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     // Encontrar IPITrib
     let ipiElement: Element | undefined
     if (ipi) {
-      ipiElement = ipi.getElementsByTagName("IPITrib")[0]
+      ipiElement = getElementsByLocalName(ipi, "IPITrib")[0]
     }
 
     if (prod) {
@@ -241,16 +251,16 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
   }
 
   // Endereco emitente
-  const enderEmit = emit?.getElementsByTagName("enderEmit")[0]
-  const enderDest = dest?.getElementsByTagName("enderDest")[0]
+  const enderEmit = emit ? getElementsByLocalName(emit, "enderEmit")[0] : undefined
+  const enderDest = dest ? getElementsByLocalName(dest, "enderDest")[0] : undefined
 
   // Transportador
-  const transporta = transp?.getElementsByTagName("transporta")[0]
-  const veicTransp = transp?.getElementsByTagName("veicTransp")[0]
-  const vol = transp?.getElementsByTagName("vol")[0]
+  const transporta = transp ? getElementsByLocalName(transp, "transporta")[0] : undefined
+  const veicTransp = transp ? getElementsByLocalName(transp, "veicTransp")[0] : undefined
+  const vol = transp ? getElementsByLocalName(transp, "vol")[0] : undefined
 
   // Duplicatas
-  const dups = cobr?.getElementsByTagName("dup") || []
+  const dups = cobr ? getElementsByLocalName(cobr, "dup") : []
   const duplicatas: NFEData["duplicatas"] = []
   for (let i = 0; i < dups.length; i++) {
     const dup = dups[i]
@@ -274,17 +284,17 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
       ).trim()
     : ""
   
-  // Detectar tipo de produto baseado na descrição dos itens
+  // Classificar apenas pelos NCMs dos itens da nota
   const ncmsProdutos = itens.map(i => i.ncm).join(" ")
   
-  const infNFeEl = doc.getElementsByTagName("infNFe")[0]
+  const infNFeEl = getElementsByLocalName(doc, "infNFe")[0]
   let chaveAcesso = protNFe ? getTextContent(doc, "chNFe", protNFe as Element) : ""
   if (!chaveAcesso && infNFeEl) {
     const idAttr = infNFeEl.getAttribute("Id") || infNFeEl.getAttribute("id") || ""
     chaveAcesso = idAttr.replace(/^NFe/i, "").trim()
   }
   if (!chaveAcesso) {
-    const chNFeEl = doc.getElementsByTagName("chNFe")[0]
+    const chNFeEl = getElementsByLocalName(doc, "chNFe")[0]
     if (chNFeEl && chNFeEl.textContent) {
       chaveAcesso = chNFeEl.textContent.trim()
     }
