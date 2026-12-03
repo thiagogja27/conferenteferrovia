@@ -7,7 +7,7 @@ import type { RumoExtractionResult } from '@/lib/rumo-pdf-parser'
 import { formatCnpj, normalizeVliWagonPlate, type VliExtractionResult } from '@/lib/vli-excel-parser'
 import {
   resolveDestinatarioCadastro,
-  resolveCustomTransbordoFromText,
+  resolveCustomTransbordoByCnpjInText,
   resolveTransbordoForDigitacaoNote,
   type TransbordoDigitacaoMatch,
 } from '@/lib/cadastros-logisticos-service'
@@ -283,21 +283,18 @@ function getFornecedorTransbordoCnpj(chaveNf: string, loadedNotes: any[] = []): 
 }
 
 function getTransbordoNoteInfo(
-  transbordo: unknown,
   complementaryText: unknown,
   xmlText?: unknown
 ): { transbordo: string; transbordoCnpj: string } {
-  const rawName = typeof transbordo === 'string' ? transbordo.trim() : ''
   const additionalText = typeof complementaryText === 'string' ? complementaryText : ''
   const xml = typeof xmlText === 'string' ? xmlText : ''
   const cadastro = resolveTransbordoForDigitacaoNote({
-    transbordo: rawName,
     infCpl: additionalText,
     xmlContent: xml,
   })
 
   return {
-    transbordo: cadastro?.nome || rawName,
+    transbordo: cadastro?.nome || '',
     transbordoCnpj: cadastro?.cnpj || '',
   }
 }
@@ -307,21 +304,13 @@ function getDclTransbordoInfo(pdfText: string): { transbordo: string; transbordo
   if (dclStart < 0) return { transbordo: '', transbordoCnpj: '' }
 
   const dclText = pdfText.slice(dclStart)
-  const originMatch = dclText.match(/(?:^|\n)\s*Origem\s*:\s*([^\r\n]+)/i)
-  const origin = originMatch?.[1]?.trim() || ''
-  let cadastro = origin ? resolveCustomTransbordoFromText(origin) : null
-
-  if (!cadastro) {
-    const expedidorMatch = dclText.match(
-      /\bExpedidor\s*:\s*([\s\S]*?)(?=\bRecebedor\s*:|\bDados de Carregamento\b|\bDocumentos Origin[aá]rios\b)/i
-    )
-    const cnpjMatch = expedidorMatch?.[1]?.match(/\bCNPJ\s*:\s*([\d.\-/]+)/i)
-    const expedidorCnpj = cnpjMatch?.[1]?.replace(/\D/g, '') || ''
-    if (expedidorCnpj) cadastro = resolveCustomTransbordoFromText(expedidorCnpj)
-  }
+  const expedidorMatch = dclText.match(
+    /\bExpedidor\s*:\s*([\s\S]*?)(?=\bRecebedor\s*:|\bDados de Carregamento\b|\bDocumentos Origin[aá]rios\b)/i
+  )
+  const cadastro = resolveCustomTransbordoByCnpjInText(expedidorMatch?.[1] || '')
 
   return {
-    transbordo: cadastro?.nome || origin,
+    transbordo: cadastro?.nome || '',
     transbordoCnpj: cadastro?.cnpj ? formatCnpj(cadastro.cnpj) : '',
   }
 }
@@ -546,7 +535,6 @@ function extractXmlNoteInfo(xmlText: string): {
   const nfeMatch = xmlText.match(/<(?:ns\d+:)?nNF[^>]*>([^<]+)<\/(?:ns\d+:)?nNF>/i)
   const nfe = formatNfeSemZeros(nfeMatch?.[1] || nfeData?.numeroNFe || nfeData?.nfe || '')
   const transbordoInfo = getTransbordoNoteInfo(
-    nfeData?.transbordo,
     nfeData?.informacoesComplementares,
     xmlText
   )
@@ -853,8 +841,8 @@ export function applyDigitacaoInputsToRows(
       data: customData || row.data,
       hora: customHora || row.hora,
       cfop: matchedCfop || '',
-      fornecedor: getFornecedorTransbordoCnpj(cleanChave, transbordoNotes) || row.fornecedor,
-      transbordo: getTransbordoForChave(cleanChave, transbordoNotes)?.nome || row.transbordo,
+      fornecedor: getFornecedorTransbordoCnpj(cleanChave, transbordoNotes),
+      transbordo: getTransbordoForChave(cleanChave, transbordoNotes)?.nome || '',
       operacao,
       bp,
     }

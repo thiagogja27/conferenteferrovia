@@ -25,7 +25,6 @@ import {
   formatTimeBR,
 } from '@/lib/firebase-realtime'
 import {
-  matchTransbordoFromText,
   resolveDestinatarioCadastro,
   resolveTransbordoForDigitacaoNote,
 } from '@/lib/cadastros-logisticos-service'
@@ -342,7 +341,14 @@ export function buildConferenceDashboardSnapshot(
     const explicitInfCpl = nfe?.informacoesComplementares || parsed?.infCpl || ''
     const explicitTerminal = getExplicitGuarujaTerminalCode(explicitInfCpl)
     let terminal = explicitTerminal || nfe?.terminalEntrega || parsed?.terminalEntrega || 'Não Informado'
-    let transbordo = nfe?.transbordo || parsed?.transbordo || 'Não Informado'
+    const registeredTransbordo = resolveTransbordoForDigitacaoNote({
+      nfeData: nfe,
+      parsedData: parsed,
+      infCpl,
+      rawSnippet: f.rawSnippet,
+      xmlContent: rawXml,
+    })
+    const transbordo = registeredTransbordo?.nome || 'Não Informado'
     const retirada = parsed?.retirada || ''
     const fullDocText = explicitInfCpl
 
@@ -353,70 +359,11 @@ export function buildConferenceDashboardSnapshot(
       }
     }
 
-    // Se o terminal capturado foi UBERABA / TIUB, corrigir para transbordo
-    if (/UBERABA|TIUB/i.test(terminal)) {
-      if (transbordo === 'Não Informado' || !transbordo) {
-        transbordo = 'UBERABA'
-      }
-      terminal = 'Não Informado'
-    } else if (/ATT\s*ARMAZENAGEM|FERNAND[OÓ]POLIS/i.test(terminal)) {
-      if (transbordo === 'Não Informado' || !transbordo) {
-        transbordo = 'FERNANDOPOLIS'
-      }
-      terminal = 'Não Informado'
-    }
-
-    // Se o transbordo for inválido e o terminal estiver vazio, buscar mecanicamente
-    if (/^TEAG\b|^TEG\b|^TES\b|^CLI\b|^TGG\b|^TIPLAM\b|^BTP\b|\bULTRAFERTIL\b|\bULTRAF[EÉ]RTIL\b|SANTOS|GUARUJ[AÁ]/i.test(transbordo)) {
-      if (terminal === 'Não Informado' || !terminal) {
-        const deliveryRuleTerminal = extractTerminalFromDeliveryRule(fullDocText)
-        if (deliveryRuleTerminal) {
-          terminal = deliveryRuleTerminal
-        }
-      }
-      transbordo = 'Não Informado'
-    }
-
-    // Validação prioritária de transbordos cadastrados (Pradópolis, Pederneiras, Fernandópolis, etc.)
-    const combinedTransbordoSync = `${infCpl} ${rawXml} ${f.rawSnippet || ""} ${nfe?.emitente?.nome || ""} ${nfe?.emitente?.cidade || ""} ${destNome || ""}`.toUpperCase()
-    if (transbordo === 'Não Informado' || !transbordo || /^TEAG\b|^TEG\b|^TES\b|^CLI\b|^TGG\b|^TIPLAM\b|^BTP\b|SANTOS|GUARUJ[AÁ]/i.test(transbordo)) {
-      const catalogTransMatch = matchTransbordoFromText(combinedTransbordoSync)
-      if (catalogTransMatch) transbordo = catalogTransMatch
-      else if (/PRADOPOLIS|PRADÓPOLIS|SAO MARTINHO|SÃO MARTINHO/i.test(combinedTransbordoSync)) transbordo = 'PRADOPOLIS'
-      else if (/PEDERNEIRAS/i.test(combinedTransbordoSync)) transbordo = 'PEDERNEIRAS'
-      else if (/FERNANDOPOLIS|FERNANDÓPOLIS|ATT\s*ARMAZENAGEM|72\.?451\.?917\/?0016-?08/i.test(combinedTransbordoSync)) transbordo = 'FERNANDOPOLIS'
-      else if (/ITURAMA/i.test(combinedTransbordoSync)) transbordo = 'ITURAMA'
-      else if (/UBERABA|TIUB/i.test(combinedTransbordoSync)) transbordo = 'UBERABA'
-      else if (/GUARA|GUARÁ/i.test(combinedTransbordoSync)) transbordo = 'GUARA'
-      else if (/ALTO\s*TAQUARI/i.test(combinedTransbordoSync)) transbordo = 'ALTO TAQUARI'
-      else if (/RONDONOPOLIS|RONDONÓPOLIS/i.test(combinedTransbordoSync)) transbordo = 'RONDONOPOLIS'
-      else if (/RIO\s*VERDE/i.test(combinedTransbordoSync)) transbordo = 'RIO VERDE'
-      else if (/ARAGUARI/i.test(combinedTransbordoSync)) transbordo = 'ARAGUARI'
-      else if (/UBERLANDIA|UBERLÂNDIA/i.test(combinedTransbordoSync)) transbordo = 'UBERLANDIA'
-      else if (/SAO\s*SIMAO|SÃO\s*SIMÃO/i.test(combinedTransbordoSync)) transbordo = 'SAO SIMAO'
-      else if (/CHAPADAO\s*DO\s*SUL|CHAPADÃO\s*DO\s*SUL/i.test(combinedTransbordoSync)) transbordo = 'CHAPADAO DO SUL'
-      else if (/INOCENCIA|INOCÊNCIA/i.test(combinedTransbordoSync)) transbordo = 'INOCENCIA'
-      else if (/ITIQUIRA/i.test(combinedTransbordoSync)) transbordo = 'ITIQUIRA'
-      else if (/ALTO\s*ARAGUAIA|ARAGUAIA/i.test(combinedTransbordoSync)) transbordo = 'ALTO ARAGUAIA'
-      else if (/SANTA\s*ADELIA|SANTA\s*ADÉLIA/i.test(combinedTransbordoSync)) transbordo = 'SANTA ADELIA'
-    }
-
     if (logisticsOverridesInput && chave && logisticsOverridesInput[chave]) {
       const ov = logisticsOverridesInput[chave]
       // Terminal é 100% mecânico e não é sobrescrito pela IA
-      if (ov.transbordo) transbordo = ov.transbordo
       if (ov.destinatario) destNome = ov.destinatario
     }
-
-    const registeredTransbordo = resolveTransbordoForDigitacaoNote({
-      transbordo,
-      nfeData: nfe,
-      parsedData: parsed,
-      infCpl,
-      rawSnippet: f.rawSnippet,
-      xmlContent: rawXml,
-    })
-    if (registeredTransbordo) transbordo = registeredTransbordo.nome
 
     let valorNum = 0
     if (nfe?.impostos?.valorTotal) {
@@ -779,34 +726,37 @@ export function sanitizeSnapshot(data: any): ConferenceDashboardSnapshot | null 
   if (data.id?.startsWith('demo_') || data.id?.includes('demo')) return null
 
   const notesList: ConferenceNoteSummary[] = Array.isArray(data.notes)
-    ? data.notes.map((n: any) => ({
-        fileName: n?.fileName || 'Nota Fiscal',
-        chave: n?.chave || '',
-        numero: n?.numero || '',
-        serie: n?.serie || '',
-        dataEmissao: n?.dataEmissao || '',
-        emitNome: n?.emitNome || '',
-        emitCNPJ: n?.emitCNPJ || '',
-        destNome: n?.destNome || '',
-        destCNPJ: n?.destCNPJ || '',
-        produto: n?.produto || '',
-        terminal: n?.terminal || '',
-        transbordo: n?.transbordo || '',
-        transbordoCnpj: n?.transbordoCnpj || '',
-        infCpl: n?.infCpl || '',
-        vagoes: Array.isArray(n?.vagoes) ? n.vagoes : [],
-        folderName: n?.folderName || n?.fileName || 'Pasta não identificada',
-        primaryVagao: n?.primaryVagao || '',
-        allVagoesStr: n?.allVagoesStr || '',
-        pesoNum: Number(n?.pesoNum) || 0,
-        pesoFormatted: n?.pesoFormatted || '0 kg',
-        valorNum: Number(n?.valorNum) || 0,
-        valorFormatted: n?.valorFormatted || 'R$ 0,00',
-        confrontoChaveXDest: n?.confrontoChaveXDest || '',
-        isDivergentCNPJ: Boolean(n?.isDivergentCNPJ),
-        placa: n?.placa || '',
-        isDerivedFromFolder: Boolean(n?.isDerivedFromFolder),
-      }))
+    ? data.notes.map((n: any) => {
+        const transbordo = resolveTransbordoForDigitacaoNote({ transbordoCnpj: n?.transbordoCnpj })
+        return {
+          fileName: n?.fileName || 'Nota Fiscal',
+          chave: n?.chave || '',
+          numero: n?.numero || '',
+          serie: n?.serie || '',
+          dataEmissao: n?.dataEmissao || '',
+          emitNome: n?.emitNome || '',
+          emitCNPJ: n?.emitCNPJ || '',
+          destNome: n?.destNome || '',
+          destCNPJ: n?.destCNPJ || '',
+          produto: n?.produto || '',
+          terminal: n?.terminal || '',
+          transbordo: transbordo?.nome || 'Não Informado',
+          transbordoCnpj: transbordo?.cnpj || '',
+          infCpl: n?.infCpl || '',
+          vagoes: Array.isArray(n?.vagoes) ? n.vagoes : [],
+          folderName: n?.folderName || n?.fileName || 'Pasta não identificada',
+          primaryVagao: n?.primaryVagao || '',
+          allVagoesStr: n?.allVagoesStr || '',
+          pesoNum: Number(n?.pesoNum) || 0,
+          pesoFormatted: n?.pesoFormatted || '0 kg',
+          valorNum: Number(n?.valorNum) || 0,
+          valorFormatted: n?.valorFormatted || 'R$ 0,00',
+          confrontoChaveXDest: n?.confrontoChaveXDest || '',
+          isDivergentCNPJ: Boolean(n?.isDivergentCNPJ),
+          placa: n?.placa || '',
+          isDerivedFromFolder: Boolean(n?.isDerivedFromFolder),
+        }
+      })
     : []
 
   const vagoesPorTransbordo: VagaoTransbordoSummary[] = Array.isArray(data.vagoesPorTransbordo)

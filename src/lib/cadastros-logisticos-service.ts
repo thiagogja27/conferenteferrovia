@@ -1474,88 +1474,29 @@ export function matchSavedNoteDestinatario(
   return null
 }
 
-/**
- * Busca por correspondência de Transbordo nos cadastros (Personalizados + Padrão).
- * 
- * Verifica por:
- * 1. CNPJ do armazém/transbordo no texto
- * 2. Nome do transbordo ou cidade
- * 3. Aliases/palavras-chave específicas configuradas pelo usuário
- */
-function findTransbordoInList(
-  text: string | undefined,
-  transbordos: CadastroTransbordo[]
-): CadastroTransbordo | null {
-  if (!text) return null
-  const allTrans = transbordos.filter((t) => t.ativo !== false)
-  const normText = normalizeSearch(text)
-
-  // 1. Procura por CNPJ de transbordos cadastrados (customizados e padrão)
-  for (const t of allTrans) {
-    if (t.cnpj) {
-      const clean = cleanDigits(t.cnpj)
-      if (clean && clean.length >= 8) {
-        if (normText.includes(clean)) {
-          return t
-        }
-        // formato pontuado
-        if (clean.length === 14) {
-          const fmt = `${clean.slice(0, 2)}.${clean.slice(2, 5)}.${clean.slice(5, 8)}/${clean.slice(8, 12)}-${clean.slice(12, 14)}`
-          if (normText.includes(fmt)) {
-            return t
-          }
-        }
-      }
-    }
-  }
-
-  // 2. Procura por Nome ou Aliases dos transbordos
-  // Customizados são avaliados primeiro
-  for (const t of allTrans) {
-    const nomeNorm = normalizeSearch(t.nome)
-    if (nomeNorm.length >= 4) {
-      const escaped = nomeNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const regex = new RegExp(`(?:TRANSBORDO|LOCAL|CIDADE|EM|NO|NA)?\\s*\\b${escaped}\\b`, 'i')
-      if (regex.test(normText)) {
-        return t
-      }
-    }
-
-    if (t.aliases && t.aliases.length > 0) {
-      for (const alias of t.aliases) {
-        const aliasNorm = normalizeSearch(alias)
-        if (aliasNorm.length >= 3) {
-          const escaped = aliasNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          const regex = new RegExp(`\\b${escaped}\\b`, 'i')
-          if (regex.test(normText)) {
-            return t
-          }
-        }
-      }
-    }
-
-    // Se tiver cidade e a palavra "TRANSBORDO" estiver próxima
-    if (t.cidade) {
-      const cidNorm = normalizeSearch(t.cidade)
-      if (cidNorm.length >= 4) {
-        const escaped = cidNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        const regex = new RegExp(`(?:TRANSBORDO|SOFRERA\\s+TRANSBORDO)\\s*[:=-]?\\s*.*?\\b${escaped}\\b`, 'i')
-        if (regex.test(normText)) {
-          return t
-        }
-      }
-    }
-  }
-
-  return null
-}
-
 export function resolveTransbordoFromText(text?: string): CadastroTransbordo | null {
-  return findTransbordoInList(text, getAllTransbordos())
+  return resolveCustomTransbordoByCnpjInText(text)
 }
 
 export function resolveCustomTransbordoFromText(text?: string): CadastroTransbordo | null {
-  return findTransbordoInList(text, getCustomTransbordos())
+  return resolveCustomTransbordoByCnpjInText(text)
+}
+
+export function resolveCustomTransbordoByCnpjInText(text?: string): CadastroTransbordo | null {
+  if (!text) return null
+
+  const transbordos = getCustomTransbordos().filter((transbordo) => transbordo.ativo !== false)
+  const cnpjMatches = text.match(/(?<!\d)(?:\d[\s./-]*){13}\d(?!\d)/g) || []
+
+  for (const match of cnpjMatches) {
+    const cnpj = match.replace(/\D/g, '')
+    if (cnpj.length !== 14) continue
+
+    const cadastro = transbordos.find((transbordo) => transbordo.cnpj?.replace(/\D/g, '') === cnpj)
+    if (cadastro) return cadastro
+  }
+
+  return null
 }
 
 export interface TransbordoDigitacaoMatch {
@@ -1563,42 +1504,22 @@ export interface TransbordoDigitacaoMatch {
   cnpj: string
 }
 
-function extractInfCplTransbordoSection(text: string): string {
-  const marker = /(?:MERCADORIA\s+)?SOFRER[ÁA]?\s+TRANSBORDO\b/i
-  const match = marker.exec(text)
-  if (!match || match.index === undefined) return ''
-
-  const remaining = text.slice(match.index, match.index + 1800)
-  const endMarker = /\b(?:REMESSA\s+PARA\s+FORMA[CÇ][AÃ]O|LOCAL\s+DE\s+DESCARGA|ATO\s+DECLARATORIO|CLASSIF(?:ICA[CÇ][AÃ]O)?|NOME\s+DO\s+MOTORISTA)\b/i
-  const endMatch = endMarker.exec(remaining.slice(match[0].length))
-  const end = endMatch ? match[0].length + (endMatch.index ?? 0) : remaining.length
-  return remaining.slice(0, end).trim()
-}
-
 export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
   if (!note || note.error) return null
 
-  const names = [note.transbordo, note.nfeData?.transbordo, note.parsedData?.transbordo]
-    .filter((value): value is string =>
-      typeof value === 'string' && Boolean(value.trim()) && !/^n[aã]o informado$/i.test(value.trim())
-    )
-  const complementaryText = [
+  const noteText = [
+    note.xmlContent,
+    note.xmlGerado,
+    note.rawSnippet,
+    note.rawText,
+    note.text,
     note.nfeData?.informacoesComplementares,
     note.parsedData?.infCpl,
     note.infCpl,
-  ].find((value) => typeof value === 'string' && value.trim()) || ''
-  const explicitSection = extractInfCplTransbordoSection(complementaryText)
-  const context = [
-    ...names,
-    note.transbordoCnpj,
-    complementaryText,
-    note.rawSnippet,
-    note.xmlContent,
-  ].filter((value) => typeof value === 'string' && value.trim()).join(' ')
-
-  const cadastro =
-    names.map((name) => resolveCustomTransbordoFromText(name)).find(Boolean) ||
-    resolveCustomTransbordoFromText(explicitSection || context)
+    note.nfeData?.transbordoCnpj,
+    note.parsedData?.transbordoCnpj,
+  ].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).join(' ')
+  const cadastro = resolveCustomTransbordoByCnpjInText(noteText)
 
   if (!cadastro?.cnpj) return null
   const digits = cadastro.cnpj.replace(/\D/g, '')

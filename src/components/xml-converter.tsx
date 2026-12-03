@@ -1272,7 +1272,7 @@ export function XMLConverter() {
           const finalDestCnpjFormatted = destCNPJ || "NÃO INFORMADO";
 
           const terminalEntrega = details.terminal && details.terminal !== "Não Informado" ? details.terminal : (file.nfeData.terminalEntrega || "Não Informado");
-          const transbordo = details.transbordo && details.transbordo !== "Não Informado" ? details.transbordo : (file.nfeData.transbordo || "Não Informado");
+          const transbordo = details.transbordo || "Não Informado";
           const transbordoCnpj = details.transbordoCnpj || "-";
           const retirada = details.retirada || file.nfeData.retirada || "-";
           const tipoProduto = details.produto || file.nfeData.tipoProduto || "-";

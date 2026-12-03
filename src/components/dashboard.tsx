@@ -24,7 +24,6 @@ import {
   getDestinatarioContractByCnpj,
   getDestinatarioNomenclatureByCnpj,
   getRemetenteNomenclatureByCnpj,
-  matchTransbordoFromText,
   subscribeCadastrosChanges,
   resolveDestinatarioCadastro,
 } from "@/lib/cadastros-logisticos-service"
@@ -219,70 +218,23 @@ export function getNoteDetails(
   const explicitInfCpl = nfe?.informacoesComplementares || parsed?.infCpl || ""
   const explicitTerminal = getExplicitGuarujaTerminalCode(explicitInfCpl)
   let terminal = explicitTerminal || nfe?.terminalEntrega || parsed?.terminalEntrega || "Não Informado"
-  let transbordo = nfe?.transbordo || parsed?.transbordo || "Não Informado"
+  const registeredTransbordo = resolveTransbordoForDigitacaoNote({
+    nfeData: nfe,
+    parsedData: parsed,
+    infCpl,
+    rawSnippet: f.rawSnippet,
+    xmlContent: rawXml,
+  })
+  const transbordo = registeredTransbordo?.nome || "Não Informado"
+  const transbordoCnpj = registeredTransbordo?.cnpj || ""
   let retirada = parsed?.retirada || ""
 
   const fullDocText = explicitInfCpl
-  // Extração 100% mecânica pelas até 15 palavras imediatamente após "alfandegado", "afadegado", "entrega:" e marcadores
   if (terminal === "Não Informado" || !terminal) {
     const mechTerminal = extractTerminalFromDeliveryRule(fullDocText)
     if (mechTerminal) {
       terminal = mechTerminal
     }
-  }
-
-  // Se o terminal foi indevidamente extraído como UBERABA / TIUB, corrigir para transbordo
-  if (/UBERABA|TIUB/i.test(terminal)) {
-    if (transbordo === "Não Informado" || !transbordo) {
-      transbordo = "UBERABA"
-    }
-    terminal = "Não Informado"
-  } else if (/ATT\s*ARMAZENAGEM|FERNAND[OÓ]POLIS/i.test(terminal)) {
-    if (transbordo === "Não Informado" || !transbordo) {
-      transbordo = "FERNANDOPOLIS"
-    }
-    terminal = "Não Informado"
-  }
-
-  // Se o transbordo for inválido e o terminal estiver vazio, buscar terminal mecanicamente
-  const isPortTerminalName = (val: string): boolean => {
-    const u = (val || "").toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    return /\bTEAG\b|\bTEG\b|\bTES\b|\bTGG\b|\bCLI\b|\bTIPLAM\b|\bDP WORLD\b|\bECOPORTO\b|\bBTP\b|\bTERMINAL 124\b|\bT-124\b|\bT124\b|\bULTRAFERTIL\b|\bULTRAF[EÉ]RTIL\b|TERMINAL.*EXPORTA[CÇ]|GUARUJ[AÁ]|SANTOS/i.test(u)
-  }
-
-  if (isPortTerminalName(transbordo)) {
-    if (terminal === "Não Informado" || !terminal) {
-      const mechTerminal = extractTerminalFromDeliveryRule(fullDocText)
-      if (mechTerminal) {
-        terminal = mechTerminal
-      }
-    }
-    transbordo = "Não Informado"
-  }
-
-  if (transbordo === "Não Informado" || !transbordo || isPortTerminalName(transbordo)) {
-    const fullContext = `${infCpl} ${rawXml} ${f.rawSnippet || ""} ${nfe?.emitente?.cidade || ""} ${nfe?.emitente?.nome || ""} ${parsed?.emitNome || ""}`.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    const catalogTransMatch = matchTransbordoFromText(fullContext)
-    if (catalogTransMatch) transbordo = catalogTransMatch
-    else if (/PRADOPOLIS|PRADÓPOLIS|SAO MARTINHO|SÃO MARTINHO/i.test(fullContext)) transbordo = "PRADOPOLIS"
-    else if (/PEDERNEIRAS/i.test(fullContext)) transbordo = "PEDERNEIRAS (RUMO)"
-    else if (/FERNANDOPOLIS|FERNANDÓPOLIS|ATT\s*ARMAZENAGEM|72\.?451\.?917\/?0016-?08/i.test(fullContext)) transbordo = "FERNANDOPOLIS"
-    else if (/ITURAMA/i.test(fullContext)) transbordo = "ITURAMA"
-    else if (/ALTO\s*TAQUARI|NOVA\s*AGRI/i.test(fullContext)) transbordo = "ALTO TAQUARI"
-    else if (/RONDONOPOLIS|RONDONÓPOLIS/i.test(fullContext)) transbordo = "RONDONOPOLIS (RUMO)"
-    else if (/RIO\s*VERDE/i.test(fullContext)) transbordo = "RIO VERDE"
-    else if (/ARAGUARI/i.test(fullContext)) transbordo = "ARAGUARI (VLI)"
-    else if (/UBERABA|TIUB/i.test(fullContext)) transbordo = "UBERABA"
-    else if (/GUARA|GUARÁ/i.test(fullContext)) transbordo = "GUARA"
-    else if (/UBERLANDIA|UBERLÂNDIA/i.test(fullContext)) transbordo = "UBERLANDIA"
-    else if (/SAO\s*SIMAO|SÃO\s*SIMÃO/i.test(fullContext)) transbordo = "SAO SIMAO"
-    else if (/CHAPADAO\s*DO\s*SUL|CHAPADÃO\s*DO\s*SUL/i.test(fullContext)) transbordo = "CHAPADAO DO SUL"
-    else if (/INOCENCIA|INOCÊNCIA/i.test(fullContext)) transbordo = "INOCENCIA"
-    else if (/ITIQUIRA/i.test(fullContext)) transbordo = "ITIQUIRA"
-    else if (/ALTO\s*ARAGUAIA/i.test(fullContext)) transbordo = "ALTO ARAGUAIA"
-    else if (/DOM\s*AQUINO/i.test(fullContext)) transbordo = "DOM AQUINO"
-    else if (/RIO\s*PRETO/i.test(fullContext)) transbordo = "RIO PRETO"
-    else if (/COMPANHIA\s*AUXILIAR|CIA\s*AUXILIAR/i.test(fullContext)) transbordo = "COMPANHIA AUXILIAR DE ARMAZENS GERAIS"
   }
 
   // Identificador da nota para vincular com overrides da IA
@@ -296,11 +248,6 @@ export function getNoteDetails(
 
   if (override) {
     // A busca por terminal é 100% mecânica: a IA NÃO sobrescreve o terminal
-    if (override.transbordo && override.transbordo !== transbordo) {
-      transbordo = override.transbordo
-      isAIAjustado = true
-      aiCamposAjustados.push("Transbordo")
-    }
     if (override.destNome && override.destNome !== destNome) {
       destNome = sanitizeDestinatarioNome(override.destNome, destCNPJ)
       isAIAjustado = true
@@ -315,19 +262,6 @@ export function getNoteDetails(
       retirada = override.retirada
     }
   }
-
-  const registeredTransbordo = resolveTransbordoForDigitacaoNote({
-    transbordo,
-    nfeData: nfe,
-    parsedData: parsed,
-    infCpl,
-    rawSnippet: f.rawSnippet,
-    xmlContent: rawXml,
-  })
-  if (registeredTransbordo) {
-    transbordo = registeredTransbordo.nome
-  }
-  const transbordoCnpj = registeredTransbordo?.cnpj || ""
 
   let valorNum = 0
   if (nfe?.impostos?.valorTotal) {

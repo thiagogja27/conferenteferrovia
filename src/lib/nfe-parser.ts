@@ -1,4 +1,4 @@
-import { matchTransbordoFromText } from './cadastros-logisticos-service'
+import { resolveCustomTransbordoByCnpjInText } from './cadastros-logisticos-service'
 import { getExplicitGuarujaTerminalCode, isUltrafertil, extractTerminalFromDeliveryRule } from './terminal-utils'
 
 export interface CNPJVerificationResult {
@@ -34,6 +34,7 @@ export interface NFEData {
   // Campos extraídos das informações complementares
   terminalEntrega: string
   transbordo: string
+  transbordoCnpj?: string
   retirada: string
   tipoProduto: "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO"
   // Emitente
@@ -307,6 +308,7 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     getTextContent(doc, "CNPJ", dest) || getTextContent(doc, "CPF", dest)
   )
   const verificacaoCNPJ = verifyChaveCNPJ(chaveAcesso, emitCnpj, destCnpj)
+  const transbordoCadastro = resolveCustomTransbordoByCnpjInText(doc.documentElement?.textContent || "")
 
   return {
     tipo,
@@ -324,7 +326,8 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     folha: "1/1",
     // Campos extraídos das informações complementares
     terminalEntrega: extractTerminalEntrega(informacoesComplementares, doc),
-    transbordo: extractTransbordo(informacoesComplementares, `${getTextContent(doc, "xMun", enderEmit)} ${getTextContent(doc, "xNome", emit)} ${getTextContent(doc, "xMun", enderDest)}`),
+    transbordo: transbordoCadastro?.nome || "",
+    transbordoCnpj: transbordoCadastro?.cnpj || "",
     retirada: extractRetirada(informacoesComplementares),
     tipoProduto: detectTipoProduto(ncmsProdutos),
     emitente: {
@@ -781,125 +784,6 @@ function extractTerminalEntrega(infComplementares: string, _doc?: Document): str
     if (fromDeliveryRule) {
       return fromDeliveryRule
     }
-  }
-
-  return ""
-}
-
-function getKnownTransbordo(str: string): string | null {
-  if (!str) return null
-  const catalogMatch = matchTransbordoFromText(str)
-  if (catalogMatch) return catalogMatch
-
-  const upper = str.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-
-  if (
-    upper.includes('FERNANDOPOLIS') ||
-    upper.includes('FERNANDOPOLIS-SP') ||
-    upper.includes('FERNANDOPOLIS - SP') ||
-    upper.includes('ATT ARMAZENAGEM') ||
-    upper.includes('72.451.917/0016-08') ||
-    upper.includes('72451917001608')
-  ) {
-    return 'FERNANDOPOLIS'
-  }
-  if (upper.includes('NOVA AGRI') || upper.includes('NOVAAGRI') || upper.includes('NOVA-AGRI')) {
-    if (upper.includes('ALTO TAQUARI')) return 'NOVA AGRI - ALTO TAQUARI'
-    return 'NOVA AGRI'
-  }
-  if (upper.includes('PRADOPOLIS') || upper.includes('PRADOPOLIS-SP') || upper.includes('PRADOPOLIS - SP')) return 'PRADOPOLIS'
-  if (upper.includes('ALTO TAQUARI')) return 'ALTO TAQUARI'
-  if (upper.includes('ALTO ARAGUAIA') || (upper.includes('ARAGUAIA') && !upper.includes('ARAGUARI'))) return 'ALTO ARAGUAIA'
-  if (upper.includes('RONDONOPOLIS')) {
-    return (upper.includes('RUMO') || upper.includes('MALHA') || upper.includes('TRANSBORDO')) ? 'RONDONOPOLIS (RUMO)' : 'RONDONOPOLIS'
-  }
-  if (upper.includes('RIO VERDE')) return 'RIO VERDE'
-  if (upper.includes('DOM AQUINO')) return 'DOM AQUINO'
-  if (upper.includes('ITURAMA')) return 'ITURAMA'
-  if (upper.includes('ITIQUIRA')) return 'ITIQUIRA'
-  if (upper.includes('UBERLANDIA')) return 'UBERLANDIA'
-  if (upper.includes('SAO SIMAO')) return 'SAO SIMAO'
-  if (upper.includes('CHAPADAO DO SUL')) return 'CHAPADAO DO SUL'
-  if (upper.includes('INOCENCIA')) return 'INOCENCIA'
-  if (upper.includes('RIO PRETO') || upper.includes('SAO JOSE DO RIO PRETO')) return 'RIO PRETO'
-  if (upper.includes('GUARA')) return 'GUARA'
-  if (upper.includes('PEDERNEIRAS')) return 'PEDERNEIRAS (RUMO)'
-  if (upper.includes('ARAGUARI')) return 'ARAGUARI (VLI)'
-  if (upper.includes('UBERABA') || upper.includes('TIUB')) return 'UBERABA'
-  if (upper.includes('COMPANHIA AUXILIAR') || upper.includes('CIA AUXILIAR')) return 'COMPANHIA AUXILIAR DE ARMAZENS GERAIS'
-
-  return null
-}
-
-function extractTransbordo(infComplementares: string, context?: string): string {
-  if (!infComplementares && !context) return ""
-
-  const fullText = `${infComplementares || ''} ${context || ''}`
-  const uppercase = fullText.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-
-  // 1. Prioridade máxima: validar se locais de transbordo cadastrados (Pradópolis, Pederneiras, etc.) constam no documento
-  if (/PRADOPOLIS|PRADÓPOLIS|SAO\s*MARTINHO|SÃO\s*MARTINHO/i.test(uppercase)) {
-    return 'PRADOPOLIS'
-  }
-  if (/PEDERNEIRAS/i.test(uppercase)) {
-    return 'PEDERNEIRAS (RUMO)'
-  }
-
-  // 2. Procurar por trechos específicos perto das palavras-chave indicadas (NUNCA incluir RECINTO ALFANDEGADO ou LOCAL DE ENTREGA)
-  const transbordoKeywordsRegex = /(?:TRANSBORDO|CIDADE DE TRANSBORDO|LOCAL DE TRANSBORDO|SOFRERA\s+TRANSBORDO|MERCADORIA\s+SOFRERA\s+TRANSBORDO|TRANSBORDO\s+NA|TRANSBORDO\s+EM|TRANSBORDO\s+DE|TRANSBORDO\s+NO|CIDADE\s*:)\s*[:=-]?\s*([\s\S]{1,300})/gi
-
-  let match: RegExpExecArray | null
-  while ((match = transbordoKeywordsRegex.exec(infComplementares)) !== null) {
-    const chunk = match[1]
-    const known = getKnownTransbordo(chunk)
-    if (known) return known
-  }
-
-  // 3. Se não encontrou no chunk das palavras-chave, verificar em infComplementares inteira
-  const knownInInf = getKnownTransbordo(infComplementares)
-  if (knownInInf) return knownInInf
-
-  // 4. Se houver menção explícita após palavras-chave sem local pré-mapeado, extrair texto limpo
-  const explicitMatch = infComplementares.match(/(?:SOFRERA\s+TRANSBORDO|MERCADORIA\s+SOFRERA\s+TRANSBORDO|LOCAL\s+DE\s+TRANSBORDO|LOCAL\s+TRANSBORDO|TRANSBORDO\s+NA|TRANSBORDO\s+EM|TRANSBORDO\s+DE|TRANSBORDO\s+NO|TRANSBORDO)\s*[:=-]?\s*([\s\S]{1,300})/i)
-
-  if (explicitMatch && explicitMatch[1]) {
-    let chunk = explicitMatch[1].trim()
-    chunk = chunk.replace(/^(?:EM|DE|NA|NO|SERA|SERÁ|MERCADORIA|CIDADE)\s*[:=-]?\s*/i, '')
-
-    const stopKeywords = [
-      "TERMINAL", "ENTREGA", "RETIRADA", "PLACA", "MOTORISTA", "CONTRATO",
-      "DESTINO", "CNPJ", "CPF", "OBS", "VALOR", "PESO", "QTD", "QUANTIDADE",
-      "TICKET", "NAVIO", "SAFRA", "PEDIDO", "NOTA FISCAL", "CHAVE", "DATA", "CEP", "IE", "RECINTO", "EMITENTE", "DESTINATARIO"
-    ]
-    for (const kw of stopKeywords) {
-      const idx = chunk.toUpperCase().indexOf(kw)
-      if (idx > 0) {
-        chunk = chunk.substring(0, idx).trim()
-      }
-    }
-
-    const words = chunk.split(/\s+/).filter(Boolean).slice(0, 10)
-    let val = words.join(' ').replace(/[:=\-.,;]+$/, '').trim()
-    const valUpper = val.toUpperCase()
-    const isPortTerminal = /\bTEAG\b|\bTEG\b|\bTES\b|\bTGG\b|\bCLI\b|\bSANTOS\b|\bGUARUJ[AÁ]\b|\bTIPLAM\b|TERMINAL.*EXPORTA[CÇ]|RECINTO/i.test(valUpper)
-    if (!isPortTerminal && val.length > 2 && !/^\d+$/.test(val) && !['NÃO', 'NAO', 'DE', 'EM', 'SP', 'MT', 'MS', 'GO', 'MG', 'PR'].includes(valUpper)) {
-      if (uppercase.includes('RUMO') || uppercase.includes('MALHA NORTE')) {
-        return val.toUpperCase().includes('RUMO') ? val : `${val} (RUMO)`
-      }
-      if (uppercase.includes('VLI')) {
-        return val.toUpperCase().includes('VLI') ? val : `${val} (VLI)`
-      }
-      return val
-    }
-  }
-
-  // 5. Fallback final: verificar se qualquer local conhecido de transbordo aparece no texto todo
-  const knownGlobal = getKnownTransbordo(fullText)
-  if (knownGlobal) return knownGlobal
-
-  // Se o emitente for São Martinho (usina em Pradópolis) e nenhum outro transbordo foi indicado
-  if (/SAO\s*MARTINHO|SÃO\s*MARTINHO/i.test(uppercase)) {
-    return 'PRADOPOLIS'
   }
 
   return ""

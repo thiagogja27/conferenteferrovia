@@ -87,74 +87,10 @@ export function auditarLogisticaHeuristicaLocal(item: LogisticsAuditInputItem): 
   
   // Terminal é 100% mecânico e não deve ser alterado pela auditoria heurística ou IA
   const terminalCorrigido = item.terminal
-  let transbordoCorrigido = item.transbordo
+  const transbordoCorrigido = item.transbordo
   let destinatarioCorrigido = item.destNome
   let retiradaCorrigida = item.retirada
   let produtoCorrigido = item.produto
-
-  // 2. Auditoria e Identificação de Transbordo (Validação prioritária de Pradópolis, Pederneiras e outros cadastrados)
-  const isTransbordoInvalidoOuVazio =
-    isNaoInformado(transbordoCorrigido) ||
-    isNaoInformado(item.transbordo) ||
-    /^TEAG\b|^TEG\b|^TES\b|^CLI\b|^TGG\b|^TIPLAM\b|^BTP\b|SANTOS|GUARUJ[AÁ]/i.test(transbordoCorrigido || item.transbordo || '')
-
-  if (isTransbordoInvalidoOuVazio) {
-    if (/PRAD[OÓ]POLIS|SAO\s*MARTINHO|SÃO\s*MARTINHO/i.test(fullText)) {
-      transbordoCorrigido = 'PRADOPOLIS'
-      camposAjustados.push('transbordo')
-    } else if (/PEDERNEIRAS/i.test(fullText)) {
-      transbordoCorrigido = 'PEDERNEIRAS (RUMO)'
-      camposAjustados.push('transbordo')
-    } else if (/FERNAND[OÓ]POLIS|ATT\s*ARMAZENAGEM|72\.?451\.?917\/?0016-?08/i.test(fullText)) {
-      transbordoCorrigido = 'FERNANDOPOLIS'
-      camposAjustados.push('transbordo')
-    } else if (/ITURAMA/i.test(fullText)) {
-      transbordoCorrigido = 'ITURAMA'
-      camposAjustados.push('transbordo')
-    } else if (/UBERABA|TIUB/i.test(fullText)) {
-      transbordoCorrigido = 'UBERABA'
-      camposAjustados.push('transbordo')
-    } else if (/NOVA\s*AGRI|NOVAAGRI/i.test(fullText)) {
-      transbordoCorrigido = 'NOVA AGRI - ALTO TAQUARI'
-      camposAjustados.push('transbordo')
-    } else if (/ALTO\s*TAQUARI/i.test(fullText)) {
-      transbordoCorrigido = 'ALTO TAQUARI'
-      camposAjustados.push('transbordo')
-    } else if (/RONDON[OÓ]POLIS/i.test(fullText)) {
-      transbordoCorrigido = 'RONDONOPOLIS (RUMO)'
-      camposAjustados.push('transbordo')
-    } else if (/RIO\s*VERDE/i.test(fullText)) {
-      transbordoCorrigido = 'RIO VERDE'
-      camposAjustados.push('transbordo')
-    } else if (/ARAGUARI/i.test(fullText)) {
-      transbordoCorrigido = 'ARAGUARI (VLI)'
-      camposAjustados.push('transbordo')
-    } else if (/UBERABA|TIUB/i.test(fullText)) {
-      transbordoCorrigido = 'UBERABA'
-      camposAjustados.push('transbordo')
-    } else if (/PEDERNEIRAS/i.test(fullText)) {
-      transbordoCorrigido = 'PEDERNEIRAS (RUMO)'
-      camposAjustados.push('transbordo')
-    } else if (/GUAR[AÁ]/i.test(fullText)) {
-      transbordoCorrigido = 'GUARA'
-      camposAjustados.push('transbordo')
-    } else if (/UBERL[AÂ]NDIA/i.test(fullText)) {
-      transbordoCorrigido = 'UBERLANDIA'
-      camposAjustados.push('transbordo')
-    } else if (/S[AÃ]O\s*SIM[AÃ]O/i.test(fullText)) {
-      transbordoCorrigido = 'SAO SIMAO'
-      camposAjustados.push('transbordo')
-    } else if (/CHAPAD[AÃ]O\s*DO\s*SUL/i.test(fullText)) {
-      transbordoCorrigido = 'CHAPADAO DO SUL'
-      camposAjustados.push('transbordo')
-    } else if (/INOC[EÊ]NCIA/i.test(fullText)) {
-      transbordoCorrigido = 'INOCENCIA'
-      camposAjustados.push('transbordo')
-    } else if (/ITIQUIRA/i.test(fullText)) {
-      transbordoCorrigido = 'ITIQUIRA'
-      camposAjustados.push('transbordo')
-    }
-  }
 
   // 3. Auditoria e Identificação de Destinatário
   const cleanDest = sanitizeDestinatarioNome(item.destNome, item.destCNPJ, fullText)
