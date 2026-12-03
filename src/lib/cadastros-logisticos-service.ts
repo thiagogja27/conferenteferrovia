@@ -1125,9 +1125,9 @@ export function getCustomTransbordos(): CadastroTransbordo[] {
   return loadLocalCustomTransbordos()
 }
 
-export function saveCustomTransbordo(
+export async function saveCustomTransbordo(
   item: Omit<CadastroTransbordo, 'id' | 'isSistema' | 'criadoEm'> & { id?: string }
-): CadastroTransbordo {
+): Promise<CadastroTransbordo> {
   const current = loadLocalCustomTransbordos()
   const now = Date.now()
   const operator = getOperatorName()
@@ -1146,49 +1146,25 @@ export function saveCustomTransbordo(
     criadoPor: item.criadoPor || operator,
   }
 
-  const existingIdx = current.findIndex((c) => c.id === id)
-  let updatedList: CadastroTransbordo[] = []
+  await syncToFirebase('transbordos', newEntry)
 
-  if (existingIdx >= 0) {
-    updatedList = [...current]
-    updatedList[existingIdx] = newEntry
-  } else {
-    updatedList = [newEntry, ...current]
-  }
-
-  saveLocalCustomTransbordos(updatedList)
-
-  // Sincroniza em segundo plano com Firebase Realtime Database se conectado
-  pushToFirebase('transbordos', newEntry)
+  const updatedList = current.filter((entry) => entry.id !== id)
+  saveLocalCustomTransbordos([newEntry, ...updatedList])
 
   return newEntry
 }
 
-export function deleteCustomTransbordo(id: string): boolean {
+export async function deleteCustomTransbordo(id: string): Promise<boolean> {
   const current = loadLocalCustomTransbordos()
   const filtered = current.filter((c) => c.id !== id)
   if (filtered.length !== current.length) {
+    const db = getDatabaseInstance()
+    if (!db) throw new Error('Firebase Realtime Database não está disponível.')
+    await set(ref(db, `cadastros_logisticos/transbordos/${id}`), null)
     saveLocalCustomTransbordos(filtered)
-    deleteFromFirebase('transbordos', id)
     return true
   }
   return false
-}
-
-// -------------------------------------------------------------
-// SINCRONIZAÇÃO EM TEMPO REAL COM O FIREBASE
-// -------------------------------------------------------------
-function pushToFirebase(type: 'destinatarios' | 'transbordos', entry: any): void {
-  try {
-    const db = getDatabaseInstance()
-    if (!db) return
-    const entryRef = ref(db, `cadastros_logisticos/${type}/${entry.id}`)
-    set(entryRef, entry).catch((err) => {
-      console.warn(`[Cadastros] Não foi possível sincronizar ${type} com Firebase:`, err)
-    })
-  } catch (err) {
-    console.warn(`[Cadastros] Não foi possível iniciar a sincronização de ${type} com Firebase:`, err)
-  }
 }
 
 async function syncToFirebase(type: 'destinatarios' | 'transbordos', entry: any): Promise<void> {

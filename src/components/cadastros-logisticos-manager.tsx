@@ -160,6 +160,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   const [transOperadora, setTransOperadora] = useState<'RUMO' | 'VLI' | 'OUTRA' | string>('RUMO')
   const [transAliases, setTransAliases] = useState('')
   const [transObservacoes, setTransObservacoes] = useState('')
+  const [isSavingTransbordo, setIsSavingTransbordo] = useState(false)
 
   // Carrega e assina atualizações
   const reloadData = () => {
@@ -599,7 +600,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
             : operatorInput.includes('OUTRA')
               ? 'OUTRA'
               : ''
-        const savedTransbordo = saveCustomTransbordo({
+        const savedTransbordo = await saveCustomTransbordo({
           id: existing?.id,
           nome: row.nome.trim().toUpperCase(),
           cnpj: cleanCnpj ? formatCNPJ(cleanCnpj) : existing?.cnpj,
@@ -621,7 +622,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       setBulkTransRows(Array.from({ length: 5 }, () => ({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })))
       setBulkTransError('')
       setIsBulkTransModalOpen(false)
-      onNotify?.(`${processedCount} transbordo(s) cadastrado(s)/atualizado(s) com sucesso.`, 'success')
+      onNotify?.(`${processedCount} transbordo(s) cadastrado(s)/atualizado(s) no Firebase com sucesso.`, 'success')
     } catch (err) {
       reloadData()
       const message = `${processedCount} transbordo(s) foram processados antes da falha. A grade foi mantida; corrija ou tente novamente. ${
@@ -669,7 +670,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   }
 
   // Salvar Transbordo
-  const handleSaveTransbordo = (e: React.FormEvent) => {
+  const handleSaveTransbordo = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!transNome.trim()) {
       onNotify?.('Informe o nome ou identificação do transbordo.', 'error')
@@ -681,32 +682,49 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       .map((s) => s.trim())
       .filter(Boolean)
 
-    saveCustomTransbordo({
-      id: editingTrans?.id,
-      nome: transNome.trim().toUpperCase(),
-      cnpj: transCnpj ? formatCNPJ(transCnpj) : undefined,
-      cidade: transCidade.trim(),
-      uf: transUf.trim().toUpperCase(),
-      operadora: transOperadora,
-      aliases,
-      observacoes: transObservacoes.trim(),
-      ativo: true,
-    })
+    setIsSavingTransbordo(true)
+    try {
+      await saveCustomTransbordo({
+        id: editingTrans?.id,
+        nome: transNome.trim().toUpperCase(),
+        cnpj: transCnpj ? formatCNPJ(transCnpj) : undefined,
+        cidade: transCidade.trim(),
+        uf: transUf.trim().toUpperCase(),
+        operadora: transOperadora,
+        aliases,
+        observacoes: transObservacoes.trim(),
+        ativo: true,
+      })
 
-    setIsTransModalOpen(false)
-    reloadData()
-    onNotify?.(
-      `Transbordo "${transNome.trim().toUpperCase()}" salvo com sucesso! O sistema passará a reconhecê-lo automaticamente nas notas.`,
-      'success'
-    )
+      setIsTransModalOpen(false)
+      reloadData()
+      onNotify?.(
+        `Transbordo "${transNome.trim().toUpperCase()}" salvo no Firebase com sucesso.`,
+        'success'
+      )
+    } catch (err) {
+      const message = err instanceof Error
+        ? `Não foi possível salvar o transbordo no Firebase: ${err.message}`
+        : 'Não foi possível salvar o transbordo no Firebase.'
+      onNotify?.(message, 'error')
+    } finally {
+      setIsSavingTransbordo(false)
+    }
   }
 
   // Deletar Transbordo
-  const handleDeleteTransbordo = (id: string, nome: string) => {
+  const handleDeleteTransbordo = async (id: string, nome: string) => {
     if (window.confirm(`Tem certeza que deseja remover o transbordo "${nome}" dos cadastros personalizados?`)) {
-      deleteCustomTransbordo(id)
-      reloadData()
-      onNotify?.(`Transbordo "${nome}" removido com sucesso.`, 'info')
+      try {
+        await deleteCustomTransbordo(id)
+        reloadData()
+        onNotify?.(`Transbordo "${nome}" removido do Firebase.`, 'info')
+      } catch (err) {
+        const message = err instanceof Error
+          ? `Não foi possível remover o transbordo do Firebase: ${err.message}`
+          : 'Não foi possível remover o transbordo do Firebase.'
+        onNotify?.(message, 'error')
+      }
     }
   }
 
@@ -1951,7 +1969,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
               {editingTrans ? 'Editar Transbordo' : 'Cadastrar Novo Transbordo'}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Cadastre o nome do pátio, pátio rodoferroviário ou armazém de transbordo para identificação automática em dados adicionais e relatórios.
+              O cadastro só será confirmado depois que o transbordo for gravado no Firebase.
             </DialogDescription>
           </DialogHeader>
 
@@ -2035,7 +2053,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 className="text-xs"
               />
               <span className="text-[10px] text-zinc-400">
-                Se algum destes termos aparecer no campo &quot;Informações Complementares&quot;, o transbordo será preenchido automaticamente.
+                Os aliases são apenas informativos. A identificação automática da nota exige o CNPJ cadastrado.
               </span>
             </div>
 
@@ -2058,6 +2076,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 size="sm"
                 onClick={() => setIsTransModalOpen(false)}
                 className="text-xs"
+                disabled={isSavingTransbordo}
               >
                 Cancelar
               </Button>
@@ -2065,8 +2084,9 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 type="submit"
                 size="sm"
                 className="text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
+                disabled={isSavingTransbordo}
               >
-                {editingTrans ? 'Salvar Alterações' : 'Cadastrar Transbordo'}
+                {isSavingTransbordo ? 'Salvando no Firebase...' : editingTrans ? 'Salvar Alterações' : 'Cadastrar Transbordo'}
               </Button>
             </DialogFooter>
           </form>
