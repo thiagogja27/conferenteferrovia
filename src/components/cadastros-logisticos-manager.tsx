@@ -60,6 +60,17 @@ interface BulkDestinatarioRow {
   line: number
 }
 
+interface BulkTransbordoRow {
+  nome: string
+  cnpj: string
+  cidade: string
+  uf: string
+  operadora: string
+  aliases: string
+  observacoes: string
+  line: number
+}
+
 function splitDelimitedRow(line: string, delimiter: string): string[] {
   const values: string[] = []
   let value = ''
@@ -97,6 +108,12 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   )
   const [bulkDestError, setBulkDestError] = useState('')
   const [isSavingBulkDest, setIsSavingBulkDest] = useState(false)
+  const [isBulkTransModalOpen, setIsBulkTransModalOpen] = useState(false)
+  const [bulkTransRows, setBulkTransRows] = useState<BulkTransbordoRow[]>(
+    () => Array.from({ length: 5 }, () => ({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 }))
+  )
+  const [bulkTransError, setBulkTransError] = useState('')
+  const [isSavingBulkTrans, setIsSavingBulkTrans] = useState(false)
   const [isBulkEditModalOpen, setIsBulkEditModalOpen] = useState(false)
   const [bulkEditFilter, setBulkEditFilter] = useState('')
   const [bulkEditSelectedIds, setBulkEditSelectedIds] = useState<string[]>([])
@@ -458,6 +475,162 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       onNotify?.(message, 'error')
     } finally {
       setIsSavingBulkDest(false)
+    }
+  }
+
+  const updateBulkTransCell = (
+    rowIndex: number,
+    column: keyof Omit<BulkTransbordoRow, 'line'>,
+    value: string
+  ) => {
+    setBulkTransError('')
+    setBulkTransRows((current) => {
+      const updated = [...current]
+      while (updated.length <= rowIndex) {
+        updated.push({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })
+      }
+      updated[rowIndex] = { ...updated[rowIndex], [column]: value }
+      return updated
+    })
+  }
+
+  const handleBulkTransPaste = (
+    event: React.ClipboardEvent<HTMLInputElement>,
+    startRow: number,
+    startColumn: number
+  ) => {
+    const pastedText = event.clipboardData.getData('text')
+    if (!pastedText.includes('\t') && !pastedText.includes('\n') && !pastedText.includes(';')) return
+
+    event.preventDefault()
+    setBulkTransError('')
+    const lines = pastedText.trimEnd().split(/\r?\n/)
+    const delimiter = pastedText.includes('\t') ? '\t' : pastedText.includes(';') ? ';' : ','
+    const matrix = lines.map((line) => splitDelimitedRow(line, delimiter))
+    const firstRow = matrix[0]?.map(normalizeSearchText) || []
+    const hasHeader = startRow === 0 && startColumn === 0 &&
+      firstRow.some((cell) => cell.includes('TRANSBORDO') || cell.includes('NOME')) &&
+      firstRow.some((cell) => cell.includes('CNPJ') || cell.includes('CIDADE') || cell.includes('OPERADORA'))
+    const rowsToPaste = hasHeader ? matrix.slice(1) : matrix
+    const columns: Array<keyof Omit<BulkTransbordoRow, 'line'>> = [
+      'nome',
+      'cnpj',
+      'cidade',
+      'uf',
+      'operadora',
+      'aliases',
+      'observacoes',
+    ]
+
+    setBulkTransRows((current) => {
+      const updated = [...current]
+      rowsToPaste.forEach((values, rowOffset) => {
+        const targetRow = startRow + rowOffset
+        while (updated.length <= targetRow) {
+          updated.push({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })
+        }
+        values.forEach((value, columnOffset) => {
+          const targetColumn = columns[startColumn + columnOffset]
+          if (targetColumn) updated[targetRow] = { ...updated[targetRow], [targetColumn]: value }
+        })
+      })
+      return updated
+    })
+  }
+
+  const handleBulkSaveTransbordos = async () => {
+    const rows = bulkTransRows
+      .map((row, index) => ({ ...row, line: index + 1 }))
+      .filter((row) => row.nome.trim() || row.cnpj.trim() || row.cidade.trim() || row.uf.trim() || row.aliases.trim() || row.observacoes.trim())
+
+    if (rows.length === 0) {
+      const message = 'Preencha ao menos uma linha com o nome do transbordo.'
+      setBulkTransError(message)
+      onNotify?.(message, 'error')
+      return
+    }
+
+    const invalidRows: string[] = []
+    const seenCnpjs = new Set<string>()
+    rows.forEach((row) => {
+      const cleanCnpj = row.cnpj.replace(/\D/g, '')
+      const operator = normalizeSearchText(row.operadora.trim())
+      if (!row.nome.trim()) {
+        invalidRows.push(`linha ${row.line}: informe o nome do transbordo`)
+      }
+      if (row.cnpj.trim() && cleanCnpj.length !== 14) {
+        invalidRows.push(`linha ${row.line}: CNPJ inválido`)
+      } else if (cleanCnpj && seenCnpjs.has(cleanCnpj)) {
+        invalidRows.push(`linha ${row.line}: CNPJ duplicado na lista`)
+      } else if (cleanCnpj) {
+        seenCnpjs.add(cleanCnpj)
+      }
+      if (operator && !['RUMO', 'VLI', 'OUTRA'].includes(operator) &&
+          !operator.startsWith('RUMO LOGISTICA') &&
+          !operator.startsWith('VLI MULTIMODAL') &&
+          !operator.startsWith('OUTRA ')) {
+        invalidRows.push(`linha ${row.line}: operadora deve ser RUMO, VLI ou OUTRA`)
+      }
+    })
+
+    if (invalidRows.length > 0) {
+      const message = `Revise a lista: ${invalidRows.slice(0, 5).join('; ')}${invalidRows.length > 5 ? '; ...' : ''}.`
+      setBulkTransError(message)
+      onNotify?.(message, 'error')
+      return
+    }
+
+    setBulkTransError('')
+    setIsSavingBulkTrans(true)
+    let processedCount = 0
+    try {
+      const existingTransbordos = [...getCustomTransbordos()]
+      for (const row of rows) {
+        const cleanCnpj = row.cnpj.replace(/\D/g, '')
+        const nameKey = normalizeSearchText(row.nome.trim())
+        const existing = cleanCnpj
+          ? existingTransbordos.find((transbordo) => transbordo.cnpj?.replace(/\D/g, '') === cleanCnpj)
+          : existingTransbordos.find((transbordo) => normalizeSearchText(transbordo.nome) === nameKey)
+        const operatorInput = normalizeSearchText(row.operadora.trim())
+        const operator = operatorInput.includes('RUMO')
+          ? 'RUMO'
+          : operatorInput.includes('VLI')
+            ? 'VLI'
+            : operatorInput.includes('OUTRA')
+              ? 'OUTRA'
+              : ''
+        const savedTransbordo = saveCustomTransbordo({
+          id: existing?.id,
+          nome: row.nome.trim().toUpperCase(),
+          cnpj: cleanCnpj ? formatCNPJ(cleanCnpj) : existing?.cnpj,
+          cidade: row.cidade.trim() || existing?.cidade || '',
+          uf: row.uf.trim().toUpperCase() || existing?.uf || '',
+          operadora: operator || existing?.operadora || 'RUMO',
+          aliases: row.aliases.trim()
+            ? row.aliases.split(/[,;|]/).map((alias) => alias.trim()).filter(Boolean)
+            : existing?.aliases || [],
+          observacoes: row.observacoes.trim() || existing?.observacoes || '',
+          ativo: true,
+        })
+        const existingIndex = existingTransbordos.findIndex((transbordo) => transbordo.id === savedTransbordo.id)
+        if (existingIndex >= 0) existingTransbordos[existingIndex] = savedTransbordo
+        else existingTransbordos.push(savedTransbordo)
+        processedCount += 1
+      }
+      reloadData()
+      setBulkTransRows(Array.from({ length: 5 }, () => ({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })))
+      setBulkTransError('')
+      setIsBulkTransModalOpen(false)
+      onNotify?.(`${processedCount} transbordo(s) cadastrado(s)/atualizado(s) com sucesso.`, 'success')
+    } catch (err) {
+      reloadData()
+      const message = `${processedCount} transbordo(s) foram processados antes da falha. A grade foi mantida; corrija ou tente novamente. ${
+        err instanceof Error ? err.message : 'Ocorreu um erro ao salvar a lista.'
+      }`
+      setBulkTransError(message)
+      onNotify?.(message, 'error')
+    } finally {
+      setIsSavingBulkTrans(false)
     }
   }
 
@@ -1032,15 +1205,29 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
             <span>
               Exibindo <strong>{filteredTransbordos.length}</strong> de <strong>{transbordos.length}</strong> transbordo(s) cadastrado(s)
             </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={openNewTransModal}
-              className="text-xs h-7 cursor-pointer text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900"
-            >
-              <Plus className="h-3.5 w-3.5 mr-1" /> Cadastrar Transbordo
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setBulkTransError('')
+                  setIsBulkTransModalOpen(true)
+                }}
+                className="text-xs h-7 cursor-pointer"
+              >
+                Cadastro em massa
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openNewTransModal}
+                className="text-xs h-7 cursor-pointer text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900"
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" /> Cadastrar Transbordo
+              </Button>
+            </div>
           </div>
 
           {filteredTransbordos.length === 0 ? (
@@ -1648,6 +1835,108 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
               className="text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
             >
               {isSavingBulkDest ? 'Salvando...' : 'Validar e salvar lista'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={isBulkTransModalOpen}
+        onOpenChange={(open) => {
+          if (!isSavingBulkTrans) setIsBulkTransModalOpen(open)
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-6xl max-h-[90vh] overflow-hidden">
+          <DialogHeader>
+            <DialogTitle>Cadastro em massa de transbordos</DialogTitle>
+            <DialogDescription className="text-xs">
+              Preencha a grade ou cole linhas copiadas de uma planilha. Nome é obrigatório; CNPJ é opcional.
+              Colunas: Nome, CNPJ, Cidade, UF, Operadora, Aliases e Observações. Nome ou CNPJ já cadastrado será atualizado.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="min-w-0 space-y-3 overflow-hidden">
+            <div className="max-h-[55vh] max-w-full overflow-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+              <table className="w-full min-w-[1100px] border-collapse text-xs">
+                <thead className="sticky top-0 bg-zinc-100 dark:bg-zinc-800">
+                  <tr className="text-left">
+                    <th className="w-12 p-2 text-center font-semibold">Linha</th>
+                    <th className="p-2 font-semibold">Transbordo *</th>
+                    <th className="p-2 font-semibold">CNPJ</th>
+                    <th className="p-2 font-semibold">Cidade</th>
+                    <th className="p-2 font-semibold">UF</th>
+                    <th className="p-2 font-semibold">Operadora</th>
+                    <th className="p-2 font-semibold">Aliases (separados por vírgula)</th>
+                    <th className="p-2 font-semibold">Observações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bulkTransRows.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="border-t border-zinc-200 dark:border-zinc-800">
+                      <td className="w-12 p-1.5 text-center font-mono text-zinc-500">{rowIndex + 1}</td>
+                      {(['nome', 'cnpj', 'cidade', 'uf', 'operadora', 'aliases', 'observacoes'] as const).map((column, columnIndex) => (
+                        <td key={column} className="p-1.5">
+                          <Input
+                            value={row[column]}
+                            onChange={(event) => updateBulkTransCell(rowIndex, column, event.target.value)}
+                            onPaste={(event) => handleBulkTransPaste(event, rowIndex, columnIndex)}
+                            placeholder={
+                              column === 'nome' ? 'Nome do transbordo' :
+                              column === 'cnpj' ? '00.000.000/0001-00' :
+                              column === 'cidade' ? 'Cidade' :
+                              column === 'uf' ? 'UF' :
+                              column === 'operadora' ? 'RUMO, VLI ou OUTRA' :
+                              column === 'aliases' ? 'Nome alternativo, sigla' :
+                              'Observações'
+                            }
+                            className={`h-8 text-xs ${column === 'cnpj' ? 'font-mono' : ''}`}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {bulkTransError && (
+              <div
+                role="alert"
+                className="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200"
+              >
+                {bulkTransError}
+              </div>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setBulkTransRows((rows) => [
+                ...rows,
+                { nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 },
+              ])}
+              className="text-xs"
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" /> Adicionar linha
+            </Button>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsBulkTransModalOpen(false)}
+              disabled={isSavingBulkTrans}
+              className="text-xs"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleBulkSaveTransbordos}
+              disabled={isSavingBulkTrans}
+              className="text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
+            >
+              {isSavingBulkTrans ? 'Salvando...' : 'Validar e salvar lista'}
             </Button>
           </DialogFooter>
         </DialogContent>

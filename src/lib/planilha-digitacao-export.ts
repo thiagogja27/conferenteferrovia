@@ -5,8 +5,16 @@ import { extractPdfTextWithPdfJs, parsePdfClientSide } from '@/lib/client-pdf-pa
 import { parseMultiDanfePdf } from '@/lib/pdf-text-parser'
 import type { RumoExtractionResult } from '@/lib/rumo-pdf-parser'
 import { formatCnpj, normalizeVliWagonPlate, type VliExtractionResult } from '@/lib/vli-excel-parser'
-import { resolveDestinatarioCadastro, resolveCustomTransbordoFromText } from '@/lib/cadastros-logisticos-service'
+import {
+  resolveDestinatarioCadastro,
+  resolveCustomTransbordoFromText,
+  resolveTransbordoForDigitacaoNote,
+  type TransbordoDigitacaoMatch,
+} from '@/lib/cadastros-logisticos-service'
 import type { MrsExtractionResult } from '@/lib/mrs-excel-parser'
+
+export { resolveTransbordoForDigitacaoNote } from '@/lib/cadastros-logisticos-service'
+export type { TransbordoDigitacaoMatch } from '@/lib/cadastros-logisticos-service'
 
 export const PLANILHA_DIGITACAO_HEADERS = [
   'Vagão',
@@ -274,58 +282,6 @@ function getFornecedorTransbordoCnpj(chaveNf: string, loadedNotes: any[] = []): 
   return getTransbordoForChave(chaveNf, loadedNotes)?.cnpj || ''
 }
 
-export interface TransbordoDigitacaoMatch {
-  nome: string
-  cnpj: string
-}
-
-function extractInfCplTransbordoSection(text: string): string {
-  const marker = /(?:MERCADORIA\s+)?SOFRER[ÁA]?\s+TRANSBORDO\b/i
-  const match = marker.exec(text)
-  if (!match || match.index === undefined) return ''
-
-  const sectionStart = match.index
-  const remaining = text.slice(sectionStart, sectionStart + 1800)
-  const endMarker = /\b(?:REMESSA\s+PARA\s+FORMA[CÇ][AÃ]O|LOCAL\s+DE\s+DESCARGA|ATO\s+DECLARATORIO|CLASSIF(?:ICA[CÇ][AÃ]O)?|NOME\s+DO\s+MOTORISTA)\b/i
-  const endMatch = endMarker.exec(remaining.slice(match[0].length))
-  const sectionEnd = endMatch
-    ? match[0].length + (endMatch.index ?? 0)
-    : remaining.length
-
-  return remaining.slice(0, sectionEnd).trim()
-}
-
-export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
-  if (!note || note.error) return null
-
-  const names = [note.transbordo, note.nfeData?.transbordo, note.parsedData?.transbordo]
-    .filter((value): value is string =>
-      typeof value === 'string' && Boolean(value.trim()) && !/^n[aã]o informado$/i.test(value.trim())
-    )
-  const context = [
-    ...names,
-    note.transbordoCnpj,
-    note.nfeData?.informacoesComplementares,
-    note.parsedData?.infCpl,
-    note.rawSnippet,
-    note.xmlContent,
-  ].filter((value) => typeof value === 'string' && value.trim()).join(' ')
-  const complementaryText = [
-    note.nfeData?.informacoesComplementares,
-    note.parsedData?.infCpl,
-  ].find((value) => typeof value === 'string' && value.trim()) || ''
-  const explicitTransbordoSection = extractInfCplTransbordoSection(complementaryText)
-
-  const cadastro =
-    names.map((name) => resolveCustomTransbordoFromText(name)).find(Boolean) ||
-    (explicitTransbordoSection
-      ? resolveCustomTransbordoFromText(explicitTransbordoSection)
-      : resolveCustomTransbordoFromText(context))
-
-  if (!cadastro?.cnpj) return null
-  return { nome: cadastro.nome, cnpj: formatCnpj(cadastro.cnpj) }
-}
-
 function getTransbordoNoteInfo(
   transbordo: unknown,
   complementaryText: unknown,
@@ -334,17 +290,15 @@ function getTransbordoNoteInfo(
   const rawName = typeof transbordo === 'string' ? transbordo.trim() : ''
   const additionalText = typeof complementaryText === 'string' ? complementaryText : ''
   const xml = typeof xmlText === 'string' ? xmlText : ''
-  const explicitTransbordoSection = extractInfCplTransbordoSection(additionalText)
-  const contextsToSearch = explicitTransbordoSection
-    ? [explicitTransbordoSection]
-    : [additionalText, xml]
-  const cadastro =
-    resolveCustomTransbordoFromText(rawName) ||
-    contextsToSearch.map((context) => resolveCustomTransbordoFromText(context)).find(Boolean)
+  const cadastro = resolveTransbordoForDigitacaoNote({
+    transbordo: rawName,
+    infCpl: additionalText,
+    xmlContent: xml,
+  })
 
   return {
     transbordo: cadastro?.nome || rawName,
-    transbordoCnpj: cadastro?.cnpj ? formatCnpj(cadastro.cnpj) : '',
+    transbordoCnpj: cadastro?.cnpj || '',
   }
 }
 

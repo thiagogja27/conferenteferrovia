@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { extractCfopFromNote, parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
+import { extractCfopFromNote, extractNcmFromNote, parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
 import { type ParsedNFeData } from "@/lib/pdf-text-parser"
 import { ChaveDestinatarioDashboard } from "@/components/chave-destinatario-dashboard"
 import {
@@ -28,6 +28,7 @@ import {
   subscribeCadastrosChanges,
   resolveDestinatarioCadastro,
 } from "@/lib/cadastros-logisticos-service"
+import { resolveTransbordoForDigitacaoNote } from "@/lib/cadastros-logisticos-service"
 import { extractTerminalFromDeliveryRule, getExplicitGuarujaTerminalCode } from "@/lib/terminal-utils"
 
 import {
@@ -206,6 +207,7 @@ export function getNoteDetails(
   const isDivergenteCNPJ = confrontoChaveXDest === "DIVERGENTES"
   const isConformeCNPJ = confrontoChaveXDest === "IGUAIS"
   const cfop = extractCfopFromNote(f)
+  const produtoNcm = extractNcmFromNote(f)
 
   let produto = "Outros"
   if (nfe?.tipoProduto && nfe.tipoProduto !== "OUTRO") {
@@ -314,6 +316,19 @@ export function getNoteDetails(
     }
   }
 
+  const registeredTransbordo = resolveTransbordoForDigitacaoNote({
+    transbordo,
+    nfeData: nfe,
+    parsedData: parsed,
+    infCpl,
+    rawSnippet: f.rawSnippet,
+    xmlContent: rawXml,
+  })
+  if (registeredTransbordo) {
+    transbordo = registeredTransbordo.nome
+  }
+  const transbordoCnpj = registeredTransbordo?.cnpj || ""
+
   let valorNum = 0
   if (nfe?.impostos?.valorTotal) {
     valorNum = nfe.impostos.valorTotal
@@ -391,8 +406,10 @@ export function getNoteDetails(
     destNome,
     destCNPJ,
     produto,
+    produtoNcm,
     terminal,
     transbordo,
+    transbordoCnpj,
     retirada,
     valorNum,
     valorFormatted,
@@ -1051,8 +1068,11 @@ export function Dashboard({ files }: DashboardProps) {
         "Nomenclatura Remetente": getRemetenteNomenclatureByCnpj(d.emitCNPJ) || "-",
         "Contrato": getDestinatarioContractByCnpj(finalDestCnpj) || selectedGroup.contractName || "-",
         Produto: d.produto,
+        "NCM/SH": d.produtoNcm || "-",
         "Terminal de Entrega": d.terminal,
         Transbordo: d.transbordo,
+        "CNPJ Transbordo": d.transbordoCnpj || "-",
+        Fornecedor: d.transbordoCnpj || "-",
         "Vagão (Ferrovia)": d.allVagoesStr || d.placa || "-",
         "Local de Retirada": d.retirada || "-",
         "Ajustado pela IA": d.isAIAjustado ? `SIM (${d.aiCamposAjustados.join(", ")})` : "NÃO",
@@ -1885,6 +1905,11 @@ export function Dashboard({ files }: DashboardProps) {
                           title={note.produto}
                         >
                           {note.produto}
+                          {note.produtoNcm && (
+                            <span className="ml-2 text-[10px] font-mono text-zinc-500">
+                              NCM {note.produtoNcm}
+                            </span>
+                          )}
                         </p>
                       </div>
 
@@ -1916,6 +1941,9 @@ export function Dashboard({ files }: DashboardProps) {
                             {note.transbordo}
                           </span>
                         </p>
+                        {note.transbordoCnpj && (
+                          <p className="text-[11px] text-zinc-500">CNPJ Transbordo: {note.transbordoCnpj}</p>
+                        )}
                       </div>
                     </div>
 

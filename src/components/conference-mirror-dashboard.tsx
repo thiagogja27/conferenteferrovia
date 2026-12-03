@@ -54,6 +54,7 @@ import {
   deleteLiveConferenceDashboard,
   clearConferenceDashboardHistory,
 } from '@/lib/conference-dashboard-sync'
+import { resolveTransbordoForDigitacaoNote } from '@/lib/cadastros-logisticos-service'
 import {
   Dialog,
   DialogContent,
@@ -314,6 +315,7 @@ export function ConferenceMirrorDashboard() {
 
       const finalDestCnpj = n.destCNPJ || groupDestCnpj || ''
 
+      const transbordoMatch = resolveTransbordoForDigitacaoNote(n)
       return {
         Número: n.numero,
         Série: n.serie,
@@ -329,8 +331,11 @@ export function ConferenceMirrorDashboard() {
         Emitente: n.emitNome,
         'CNPJ Emitente': n.emitCNPJ,
         Produto: n.produto,
+        'NCM/SH': n.produtoNcm || '-',
         'Terminal Entrega': n.terminal,
-        Transbordo: n.transbordo,
+        Transbordo: transbordoMatch?.nome || n.transbordo,
+        'CNPJ Transbordo': transbordoMatch?.cnpj || n.transbordoCnpj || '-',
+        Fornecedor: transbordoMatch?.cnpj || n.transbordoCnpj || '-',
         'Vagão(ões)': n.allVagoesStr || '-',
         'Peso Bruto (kg)': n.pesoNum,
         'Valor Total (R$)': n.valorNum,
@@ -365,6 +370,7 @@ export function ConferenceMirrorDashboard() {
         finalDestNome = n.emitNome.toUpperCase()
       }
 
+      const transbordoMatch = resolveTransbordoForDigitacaoNote(n)
       return {
         Número: n.numero,
         Série: n.serie,
@@ -380,8 +386,11 @@ export function ConferenceMirrorDashboard() {
         Emitente: n.emitNome,
         'CNPJ Emitente': n.emitCNPJ,
         Produto: n.produto,
+        'NCM/SH': n.produtoNcm || '-',
         'Terminal Entrega': n.terminal,
-        Transbordo: n.transbordo,
+        Transbordo: transbordoMatch?.nome || n.transbordo,
+        'CNPJ Transbordo': transbordoMatch?.cnpj || n.transbordoCnpj || '-',
+        Fornecedor: transbordoMatch?.cnpj || n.transbordoCnpj || '-',
         'Vagões Ferroviários': n.allVagoesStr || '-',
         'Peso Bruto (kg)': n.pesoNum,
         'Valor Total (R$)': n.valorNum,
@@ -1603,6 +1612,9 @@ export function ConferenceMirrorDashboard() {
                   <div className="p-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/60">
                     <span className="text-[10px] text-zinc-400 block">Produto</span>
                     <span className="font-semibold text-zinc-800 dark:text-zinc-200">{viewingNote.produto}</span>
+                    {viewingNote.produtoNcm && (
+                      <span className="block text-[10px] font-mono text-zinc-500">NCM {viewingNote.produtoNcm}</span>
+                    )}
                   </div>
                   <div className="p-2 rounded-lg bg-zinc-50 dark:bg-zinc-800/60">
                     <span className="text-[10px] text-zinc-400 block">Terminal</span>
@@ -1615,6 +1627,11 @@ export function ConferenceMirrorDashboard() {
                     <span className="font-semibold text-zinc-800 dark:text-zinc-200 truncate block">
                       {viewingNote.transbordo}
                     </span>
+                    {viewingNote.transbordoCnpj && (
+                      <span className="block text-[10px] font-mono text-zinc-500">
+                        CNPJ {viewingNote.transbordoCnpj}
+                      </span>
+                    )}
                   </div>
                   <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800">
                     <span className="text-[10px] text-amber-700 dark:text-amber-300 block">Vagão</span>

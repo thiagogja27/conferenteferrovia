@@ -1,5 +1,6 @@
 import {
   parseNFE,
+  extractNcmFromNote,
   verifyChaveCNPJ,
   type NFEData,
 } from '@/lib/nfe-parser'
@@ -23,7 +24,11 @@ import {
   formatDateBR,
   formatTimeBR,
 } from '@/lib/firebase-realtime'
-import { matchTransbordoFromText, resolveDestinatarioCadastro } from '@/lib/cadastros-logisticos-service'
+import {
+  matchTransbordoFromText,
+  resolveDestinatarioCadastro,
+  resolveTransbordoForDigitacaoNote,
+} from '@/lib/cadastros-logisticos-service'
 import { getExplicitGuarujaTerminalCode, isUltrafertil, extractTerminalFromDeliveryRule } from '@/lib/terminal-utils'
 import { ref, push, onValue, off, query, limitToLast, remove, get } from 'firebase/database'
 
@@ -38,8 +43,10 @@ export interface ConferenceNoteSummary {
   destNome: string
   destCNPJ: string
   produto: string
+  produtoNcm?: string
   terminal: string
   transbordo: string
+  transbordoCnpj?: string
   retirada?: string
   valorNum: number
   valorFormatted: string
@@ -330,6 +337,7 @@ export function buildConferenceDashboardSnapshot(
     } else if (parsed?.prodNome) {
       produto = parsed.prodNome
     }
+    const produtoNcm = extractNcmFromNote(f)
 
     const explicitInfCpl = nfe?.informacoesComplementares || parsed?.infCpl || ''
     const explicitTerminal = getExplicitGuarujaTerminalCode(explicitInfCpl)
@@ -399,6 +407,16 @@ export function buildConferenceDashboardSnapshot(
       if (ov.transbordo) transbordo = ov.transbordo
       if (ov.destinatario) destNome = ov.destinatario
     }
+
+    const registeredTransbordo = resolveTransbordoForDigitacaoNote({
+      transbordo,
+      nfeData: nfe,
+      parsedData: parsed,
+      infCpl,
+      rawSnippet: f.rawSnippet,
+      xmlContent: rawXml,
+    })
+    if (registeredTransbordo) transbordo = registeredTransbordo.nome
 
     let valorNum = 0
     if (nfe?.impostos?.valorTotal) {
@@ -562,8 +580,10 @@ export function buildConferenceDashboardSnapshot(
       destNome,
       destCNPJ,
       produto,
+      produtoNcm,
       terminal,
       transbordo,
+      transbordoCnpj: registeredTransbordo?.cnpj || '',
       retirada,
       valorNum,
       valorFormatted:
@@ -772,6 +792,8 @@ export function sanitizeSnapshot(data: any): ConferenceDashboardSnapshot | null 
         produto: n?.produto || '',
         terminal: n?.terminal || '',
         transbordo: n?.transbordo || '',
+        transbordoCnpj: n?.transbordoCnpj || '',
+        infCpl: n?.infCpl || '',
         vagoes: Array.isArray(n?.vagoes) ? n.vagoes : [],
         folderName: n?.folderName || n?.fileName || 'Pasta não identificada',
         primaryVagao: n?.primaryVagao || '',

@@ -275,7 +275,7 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     : ""
   
   // Detectar tipo de produto baseado na descrição dos itens
-  const descricaoProdutos = itens.map(i => i.descricao).join(" ")
+  const ncmsProdutos = itens.map(i => i.ncm).join(" ")
   
   const infNFeEl = doc.getElementsByTagName("infNFe")[0]
   let chaveAcesso = protNFe ? getTextContent(doc, "chNFe", protNFe as Element) : ""
@@ -316,7 +316,7 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     terminalEntrega: extractTerminalEntrega(informacoesComplementares, doc),
     transbordo: extractTransbordo(informacoesComplementares, `${getTextContent(doc, "xMun", enderEmit)} ${getTextContent(doc, "xNome", emit)} ${getTextContent(doc, "xMun", enderDest)}`),
     retirada: extractRetirada(informacoesComplementares),
-    tipoProduto: detectTipoProduto(descricaoProdutos, informacoesComplementares),
+    tipoProduto: detectTipoProduto(ncmsProdutos),
     emitente: {
       cnpj: emitCnpj,
       nome: getTextContent(doc, "xNome", emit),
@@ -936,14 +936,25 @@ function extractRetirada(infComplementares: string): string {
   return val
 }
 
-export function detectTipoProduto(descricaoProduto: string, infComplementares: string): "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO" {
-  const texto = (descricaoProduto + " " + infComplementares).toUpperCase()
-  
-  if (texto.includes("FARELO") && texto.includes("SOJA")) return "FARELO"
-  if (texto.includes("SOJA")) return "SOJA"
-  if (texto.includes("MILHO")) return "MILHO"
-  if (texto.includes("ACUCAR") || texto.includes("AÇUCAR") || texto.includes("AÇÚCAR")) return "ACUCAR"
-  
+export function detectTipoProduto(ncmsProduto?: string): "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO" {
+  // A classificação começa pelo NCM/SH da seção "Dados dos Produtos".
+  const codigosNCM = String(ncmsProduto || "")
+    .match(/\d{4}[.\s-]?\d{2}[.\s-]?\d{2}|\d{8}/g) || []
+  const normalizados = codigosNCM.map(codigo => codigo.replace(/\D/g, ""))
+
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("2304")) return "FARELO"
+  }
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("1701")) return "ACUCAR"
+  }
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("1201")) return "SOJA"
+  }
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("1005")) return "MILHO"
+  }
+
   return "OUTRO"
 }
 
@@ -977,32 +988,49 @@ export function extractMercadoria(
   const nfe = nota?.nfeData || nota
   const parsed = nota?.parsedData || (nota?.prodNome ? nota : null)
 
-  const desc = nfe?.produtos?.[0]?.descricao || parsed?.prodNome || ''
-  const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || ''
-  const tp = nfe?.tipoProduto || ''
+  const ncms = [
+    ...(Array.isArray(nfe?.itens) ? nfe.itens.map((item: any) => item?.ncm) : []),
+    parsed?.prodNCM,
+  ].filter(Boolean).join(" ")
 
-  const combined = `${tp} ${desc} ${infCpl} ${rawText || ''}`.toUpperCase()
-
-  if (combined.includes('FARELO') && combined.includes('SOJA')) return 'FARELO DE SOJA'
-  if (combined.includes('SOJA')) return 'SOJA'
-  if (combined.includes('MILHO')) return 'MILHO'
-  if (combined.includes('ACUCAR') || combined.includes('AÇUCAR') || combined.includes('AÇÚCAR')) return 'AÇÚCAR'
-  if (combined.includes('TRIGO')) return 'TRIGO'
-  if (combined.includes('ALGOD')) return 'ALGODÃO'
-  if (combined.includes('FERTILIZ') || combined.includes('ADUBO')) return 'FERTILIZANTE'
-  if (combined.includes('MINER') || combined.includes('MINÉRIO')) return 'MINÉRIO'
-  if (combined.includes('CLINKER') || combined.includes('CIMENTO')) return 'CLÍNKER'
-  if (combined.includes('CELULOSE')) return 'CELULOSE'
-
-  if (desc && desc.trim().length > 0) {
-    return desc.trim().toUpperCase()
-  }
-
-  if (excelStr && excelStr !== '-' && excelStr !== 'N/A') {
-    return excelStr.toUpperCase()
-  }
-
+  const tipoPorNCM = detectTipoProduto(ncms)
+  if (tipoPorNCM === 'FARELO') return 'FARELO DE SOJA'
+  if (tipoPorNCM === 'SOJA') return 'SOJA'
+  if (tipoPorNCM === 'MILHO') return 'MILHO'
+  if (tipoPorNCM === 'ACUCAR') return 'AÇÚCAR'
   return 'N/I'
+}
+
+export function extractNcmFromNote(nota?: any): string {
+  const nfe = nota?.nfeData || nota
+  const parsed = nota?.parsedData || (nota?.prodNome ? nota : null)
+
+  const candidates: string[] = []
+  if (Array.isArray(nfe?.itens)) {
+    for (const item of nfe.itens) {
+      if (item?.ncm) candidates.push(String(item.ncm))
+    }
+  }
+  if (parsed?.prodNCM) candidates.push(String(parsed.prodNCM))
+
+  if (candidates.length === 0 && (nota?.xmlContent || nota?.xmlGerado || nfe?.xmlContent || nfe?.xmlGerado)) {
+    const xml = String(nota?.xmlContent || nota?.xmlGerado || nfe?.xmlContent || nfe?.xmlGerado)
+    const prodMatch = xml.match(/<(?:[^:]+:)?prod\b[^>]*>([\s\S]*?)<\/(?:[^:]+:)?prod>/i)
+    if (prodMatch?.[1]) {
+      const ncmMatch = prodMatch[1].match(/<(?:[^:]+:)?NCM(?:\b[^>]*)>([^<]+)/i)
+      if (ncmMatch?.[1]) candidates.push(ncmMatch[1])
+    }
+  }
+
+  for (const candidate of candidates) {
+    const digits = candidate.replace(/\D/g, '')
+    if (digits.length >= 8) {
+      const ncm = digits.slice(0, 8)
+      return `${ncm.slice(0, 4)}.${ncm.slice(4, 6)}.${ncm.slice(6)}`
+    }
+  }
+
+  return ''
 }
 
 export function extractCfopFromNote(nota?: any): string {

@@ -1558,6 +1558,56 @@ export function resolveCustomTransbordoFromText(text?: string): CadastroTransbor
   return findTransbordoInList(text, getCustomTransbordos())
 }
 
+export interface TransbordoDigitacaoMatch {
+  nome: string
+  cnpj: string
+}
+
+function extractInfCplTransbordoSection(text: string): string {
+  const marker = /(?:MERCADORIA\s+)?SOFRER[ÁA]?\s+TRANSBORDO\b/i
+  const match = marker.exec(text)
+  if (!match || match.index === undefined) return ''
+
+  const remaining = text.slice(match.index, match.index + 1800)
+  const endMarker = /\b(?:REMESSA\s+PARA\s+FORMA[CÇ][AÃ]O|LOCAL\s+DE\s+DESCARGA|ATO\s+DECLARATORIO|CLASSIF(?:ICA[CÇ][AÃ]O)?|NOME\s+DO\s+MOTORISTA)\b/i
+  const endMatch = endMarker.exec(remaining.slice(match[0].length))
+  const end = endMatch ? match[0].length + (endMatch.index ?? 0) : remaining.length
+  return remaining.slice(0, end).trim()
+}
+
+export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
+  if (!note || note.error) return null
+
+  const names = [note.transbordo, note.nfeData?.transbordo, note.parsedData?.transbordo]
+    .filter((value): value is string =>
+      typeof value === 'string' && Boolean(value.trim()) && !/^n[aã]o informado$/i.test(value.trim())
+    )
+  const complementaryText = [
+    note.nfeData?.informacoesComplementares,
+    note.parsedData?.infCpl,
+    note.infCpl,
+  ].find((value) => typeof value === 'string' && value.trim()) || ''
+  const explicitSection = extractInfCplTransbordoSection(complementaryText)
+  const context = [
+    ...names,
+    note.transbordoCnpj,
+    complementaryText,
+    note.rawSnippet,
+    note.xmlContent,
+  ].filter((value) => typeof value === 'string' && value.trim()).join(' ')
+
+  const cadastro =
+    names.map((name) => resolveCustomTransbordoFromText(name)).find(Boolean) ||
+    resolveCustomTransbordoFromText(explicitSection || context)
+
+  if (!cadastro?.cnpj) return null
+  const digits = cadastro.cnpj.replace(/\D/g, '')
+  const cnpj = digits.length === 14
+    ? `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`
+    : cadastro.cnpj
+  return { nome: cadastro.nome, cnpj }
+}
+
 export function matchTransbordoFromText(text?: string): string | null {
   return resolveTransbordoFromText(text)?.nome || null
 }

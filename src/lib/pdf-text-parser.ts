@@ -78,6 +78,20 @@ export interface PDFDanfeItem {
   parsedData: ParsedNFeData;
 }
 
+function extractDanfeProductSection(text: string): string {
+  const startMatch = text.match(
+    /DADOS\s+(?:DOS?\s+)?PRODUTOS(?:\s*\/\s*SERVI[CÇ]OS?)?|PROD\/SERV|DESCRI[CÇ][AÃ]O\s+(?:DOS\s+)?PRODUTOS(?:\s*\/\s*SERVI[CÇ]OS?)?/i
+  );
+  if (!startMatch || startMatch.index === undefined) return '';
+
+  const start = startMatch.index + startMatch[0].length;
+  const remainder = text.substring(start);
+  const endMatch = remainder.match(/C[AÁ]LCULO\s+DO\s+IMPOSTO|DADOS\s+ADICIONAIS|INFORMA[CÇ][OÕ]ES\s+COMPLEMENTARES|TRANSPORTADOR(?:\s*\/\s*VOLUMES\s+TRANSPORTADOS)?/i);
+  return endMatch && endMatch.index !== undefined
+    ? remainder.substring(0, endMatch.index)
+    : remainder;
+}
+
 export function cleanNumeric(str: string): string {
   if (!str) return '0.00';
   const trimmed = str.trim();
@@ -815,7 +829,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   let prodUCom = 'KG';
   let prodCodigo = '000000000020000011';
   let prodCFOP = '5504';
-  let prodNCM = '17011400';
+  let prodNCM = '';
 
   // Valor Total da Nota
   const vNFMatch = cleanedText.match(/(?:VALOR TOTAL DA NOTA|VALOR TOTAL DOS PRODUTOS|VALOR TOTAL)[^\d]{1,20}(\d[\d\.]*,\d{2})/i);
@@ -1036,23 +1050,29 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   const prodVUnCom = prodQCom > 0 ? Number((prodVProd / prodQCom).toFixed(4)) : prodVProd;
 
   // Produto Nome
-  let prodNome = 'ACUCAR BRUTO VHP';
   const textUpper = text.toUpperCase();
-  if (textUpper.includes('CRISTAL')) {
-    prodNome = 'ACUCAR CRISTAL VHP';
-  } else if (textUpper.includes('ACUCAR') || textUpper.includes('AÇÚCAR') || textUpper.includes('ACUCAR BRUTO') || textUpper.includes('VHP')) {
-    prodNome = 'ACUCAR BRUTO, DE CANA, SEM ADICAO DE AROMATIZANTES OU DE CORANTES, TIPO VHP';
-  } else if (textUpper.includes('SOJA')) {
-    prodNome = 'SOJA EM GRAOS';
-  } else if (textUpper.includes('MILHO')) {
-    prodNome = 'MILHO EM GRAOS';
-  } else if (textUpper.includes('FARELO')) {
-    prodNome = 'FARELO DE SOJA';
+  let prodNome = '';
+  const productSection = extractDanfeProductSection(text);
+  const ncmMatch = (
+    productSection.match(/\b((?:1701|1005|1201|2304)[.\s-]?\d{2}[.\s-]?\d{2}|\d{8})\b/i)
+    || cleanedText.match(/\b((?:1701|1005|1201|2304)[.\s-]?\d{2}[.\s-]?\d{2}|\d{8})\b/i)
+  );
+  if (ncmMatch?.[1]) {
+    prodNCM = ncmMatch[1].replace(/\D/g, '');
   }
 
-  prodNCM = '17011400';
-  if (prodNome.includes('SOJA')) prodNCM = '12019000';
-  if (prodNome.includes('MILHO')) prodNCM = '10059010';
+  // O NCM é a referência principal, inclusive em DANFEs com campos verticais.
+  if (prodNCM.startsWith('2304')) {
+    prodNome = 'FARELO DE SOJA';
+  } else if (prodNCM.startsWith('1701')) {
+    prodNome = 'ACUCAR BRUTO, DE CANA, SEM ADICAO DE AROMATIZANTES OU DE CORANTES, TIPO VHP';
+  } else if (prodNCM.startsWith('1201')) {
+    prodNome = 'SOJA EM GRAOS';
+  } else if (prodNCM.startsWith('1005')) {
+    prodNome = 'MILHO EM GRAOS';
+  }
+
+  if (!prodNome) prodNome = 'OUTRO';
 
   prodCFOP = '5504';
   const cfopMatch = text.match(/\b(5504|5502|6505|5505|5102|6102|5905|6905)\b/);
@@ -1141,7 +1161,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     destIE: destIE || emitIE || '',
     prodCodigo: prodCodigo || '000000000020000011',
     prodNome,
-    prodNCM: prodNCM || '17011400',
+    prodNCM: prodNCM || '',
     prodCFOP: prodCFOP || '5504',
     prodUCom: prodUCom || 'KG',
     prodQCom,
