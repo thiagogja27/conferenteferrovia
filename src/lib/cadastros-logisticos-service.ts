@@ -1492,6 +1492,7 @@ export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitaca
     note.nfeData?.informacoesComplementares,
     note.parsedData?.infCpl,
     note.infCpl,
+    note.transbordoCnpj,
     note.nfeData?.transbordoCnpj,
     note.parsedData?.transbordoCnpj,
   ].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).join(' ')
