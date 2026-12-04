@@ -577,10 +577,12 @@ export function buildNoteInfoMapFromExistingNotes(
     const destNome =
       note.nfeData?.destinatario?.nome ||
       note.parsedData?.destNome ||
+      note.destNome ||
       ''
     const destCnpj =
       note.nfeData?.destinatario?.cpfCnpj ||
       note.parsedData?.destCNPJ ||
+      note.destCnpj ||
       ''
 
     if ((cfop && cfop !== '-') || destNome || destCnpj) {
@@ -822,6 +824,21 @@ export function applyDigitacaoInputsToRows(
       noteInfo?.cfop ||
       row.cfop
 
+    const rawNoteDestCnpj = extractCnpj14(noteInfo?.destCnpj)
+    const noteDestCadastro = noteInfo
+      ? resolveDestinatarioCadastro(
+          noteInfo.destNome,
+          rawNoteDestCnpj || undefined
+        )
+      : null
+    const noteDestNome = noteDestCadastro?.nome || noteInfo?.destNome || ''
+    const noteDestCnpj = rawNoteDestCnpj
+      ? formatCnpj(rawNoteDestCnpj)
+      : noteDestCadastro?.cnpj
+        ? resolveCnpjDest(noteDestCadastro.cnpj)
+        : ''
+    const hasNoteRecipient = Boolean(noteDestNome || noteDestCnpj)
+
     let operacao = row.operacao || ''
     let bp = row.bp || ''
 
@@ -830,10 +847,12 @@ export function applyDigitacaoInputsToRows(
     if (sugarCheck.operacao) {
       operacao = sugarCheck.operacao
       bp = sugarCheck.bp
-    } else if (!operacao && noteInfo && (noteInfo.destNome || noteInfo.destCnpj)) {
-      const fromNote = resolveOperacaoAndBp(row.mercadoria, noteInfo.destNome, noteInfo.destCnpj)
-      operacao = fromNote.operacao
-      bp = fromNote.bp
+    } else if (hasNoteRecipient) {
+      const fromNote = resolveOperacaoAndBp(row.mercadoria, noteDestNome, noteDestCnpj)
+      if (fromNote.operacao) {
+        operacao = fromNote.operacao
+        bp = fromNote.bp
+      }
     }
 
     return {
@@ -843,6 +862,7 @@ export function applyDigitacaoInputsToRows(
       cfop: matchedCfop || '',
       fornecedor: getFornecedorTransbordoCnpj(cleanChave, transbordoNotes),
       transbordo: getTransbordoForChave(cleanChave, transbordoNotes)?.nome || '',
+      cnpjDest: noteDestCnpj || row.cnpjDest,
       operacao,
       bp,
     }
