@@ -173,8 +173,8 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
 
   // Cores alternadas por agrupamento de vagão
   const colorClasses = [
-    'bg-sky-50/60 dark:bg-sky-950/20 hover:bg-sky-100/60 dark:hover:bg-sky-900/30',
-    'bg-amber-50/60 dark:bg-amber-950/20 hover:bg-amber-100/60 dark:hover:bg-amber-900/30',
+    'bg-sky-100 dark:bg-sky-950/70 hover:bg-sky-200 dark:hover:bg-sky-900/80',
+    'bg-amber-100 dark:bg-amber-950/70 hover:bg-amber-200 dark:hover:bg-amber-900/80',
   ]
   let currentGroupColor = 0
   let previousVagao: string | null = null
@@ -484,15 +484,15 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
                       {Object.entries(activeResult.desmembreCnpjCount).map(([cnpj, count]) => (
                         <div
                           key={cnpj}
-                          className="flex items-center justify-between p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-sky-100 dark:border-sky-900 text-xs shadow-2xs"
+                          className="flex items-center justify-between p-2.5 rounded-lg bg-sky-100 dark:bg-sky-950/80 border border-sky-300 dark:border-sky-700 text-xs shadow-2xs"
                         >
                           <div className="flex items-center gap-2 truncate pr-2">
                             <Building2 className="h-3.5 w-3.5 text-sky-600 shrink-0" />
-                            <span className="font-mono font-semibold text-zinc-800 dark:text-zinc-200 truncate">
+                            <span className="font-mono font-semibold text-sky-950 dark:text-sky-100 truncate">
                               {cnpj}
                             </span>
                           </div>
-                          <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300 font-bold font-mono text-[11px] shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-sky-300 dark:bg-sky-800 text-sky-950 dark:text-sky-50 font-bold font-mono text-[11px] shrink-0">
                             {count}x
                           </span>
                         </div>

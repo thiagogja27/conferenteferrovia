@@ -23,7 +23,9 @@ import {
   normalizeChaveAcesso,
   parseNotesForCfop,
   resolveTransbordoForDigitacaoNote,
+  type TransbordoDigitacaoMatch,
 } from '@/lib/planilha-digitacao-export'
+import { processCteFile, normalizarVagao, type CteData } from '@/lib/cte-parser'
 
 interface PlanilhaDigitacaoModalProps {
   open: boolean
@@ -155,6 +157,9 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
   const [horaDigitacao, setHoraDigitacao] = useState('')
   const [uploadedNotes, setUploadedNotes] = useState<LoadedNoteSummary[]>([])
   const [isParsingNotes, setIsParsingNotes] = useState(false)
+  const [uploadedCtes, setUploadedCtes] = useState<CteData[]>([])
+  const [isParsingCtes, setIsParsingCtes] = useState(false)
+  const [cteErrors, setCteErrors] = useState<string[]>([])
   const [progressInfo, setProgressInfo] = useState<{ current: number; total: number; fileName: string } | null>(null)
   const [parseErrors, setParseErrors] = useState<string[]>([])
   const [modalError, setModalError] = useState<string | null>(null)
@@ -162,6 +167,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
 
   const filesInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
+  const cteInputRef = useRef<HTMLInputElement>(null)
 
   // Inicializar Data/Hora ao abrir
   useEffect(() => {
@@ -229,6 +235,27 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
     }
   }, [loadedNotes, uploadedNotes])
 
+  const cteTransbordoLookup = useMemo(() => {
+    const byVagao = new Map<string, TransbordoDigitacaoMatch>()
+    const byCnpj = new Map<string, TransbordoDigitacaoMatch>()
+
+    for (const cte of uploadedCtes) {
+      const transbordo = resolveTransbordoForDigitacaoNote({
+        rawText: cte.rawText,
+        xmlContent: cte.rawXml,
+      })
+      if (!transbordo) continue
+
+      byCnpj.set(transbordo.cnpj.replace(/\D/g, ''), transbordo)
+      for (const cteVagao of cte.vagoes || []) {
+        const vagao = normalizarVagao(cteVagao.vagaoCompleto || cteVagao.vagaoNormalizado)
+        if (vagao) byVagao.set(vagao, transbordo)
+      }
+    }
+
+    return { byVagao, transbordos: [...byCnpj.values()] }
+  }, [uploadedCtes])
+
   // Prévia das linhas enriquecidas com Data, Hora, CFOP, Operação e BP
   const enrichedRows = useMemo(() => {
     return applyDigitacaoInputsToRows(rows, {
@@ -238,8 +265,9 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       cfopByNfe,
       noteInfoByChave,
       transbordoNotes: [...loadedNotes, ...uploadedNotes],
+      cteTransbordoByVagao: cteTransbordoLookup.byVagao,
     })
-  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave, loadedNotes, uploadedNotes])
+  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave, loadedNotes, uploadedNotes, cteTransbordoLookup])
 
   const matchStats = useMemo(() => {
     let withChave = 0
@@ -263,9 +291,53 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       const match = resolveTransbordoForDigitacaoNote(note)
       if (match) matchesByCnpj.set(match.cnpj.replace(/\D/g, ''), match)
     }
+    for (const match of cteTransbordoLookup.transbordos) {
+      matchesByCnpj.set(match.cnpj.replace(/\D/g, ''), match)
+    }
     return [...matchesByCnpj.values()]
-  }, [loadedNotes, uploadedNotes])
+  }, [loadedNotes, uploadedNotes, cteTransbordoLookup])
   const hasNotesForLookup = loadedNotes.length > 0 || uploadedNotes.length > 0
+
+  const handleCteFilesSelected = async (fileList: FileList | File[] | null) => {
+    if (!fileList) return
+    const files = Array.from(fileList).filter((file) => /\.(xml|pdf)$/i.test(file.name))
+    if (files.length === 0) {
+      setCteErrors(['Selecione arquivos XML ou PDF de CT-e.'])
+      return
+    }
+
+    setIsParsingCtes(true)
+    setCteErrors([])
+    const parsed: CteData[] = []
+    const errors: string[] = []
+
+    try {
+      for (const file of files) {
+        try {
+          const cte = await processCteFile(file)
+          if (cte) parsed.push(cte)
+          else errors.push(`${file.name}: não foi possível identificar um CT-e válido.`)
+        } catch (error) {
+          errors.push(`${file.name}: ${error instanceof Error ? error.message : 'erro ao processar CT-e.'}`)
+        }
+      }
+
+      setUploadedCtes((previous) => {
+        const merged = new Map<string, CteData>()
+        for (const cte of previous) merged.set(cte.chaveAcesso || cte.fileName || '', cte)
+        for (const cte of parsed) merged.set(cte.chaveAcesso || cte.fileName || '', cte)
+        return [...merged.values()]
+      })
+      setCteErrors(errors.slice(0, 10))
+      if (parsed.length > 0) {
+        onNotify?.(`${parsed.length} CT-e(s) processado(s); transbordos serão associados pelo vagão e CNPJ cadastrado.`, 'success')
+      } else {
+        onNotify?.('Nenhum CT-e válido foi processado.', 'warning')
+      }
+    } finally {
+      setIsParsingCtes(false)
+    }
+  }
 
   const handleFilesSelected = async (fileList: FileList | File[] | null) => {
     if (!fileList) return
@@ -574,7 +646,80 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
             )}
           </div>
 
-          {/* Etapa 3: Resumo de Cruzamento Chave -> CFOP + Prévia */}
+          {/* Etapa 3: CT-e para associar transbordo ao vagão */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                3. Inserir CT-e para identificar o transbordo por vagão
+              </span>
+              {uploadedCtes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadedCtes([])
+                    setCteErrors([])
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Limpar CT-e ({uploadedCtes.length})
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 p-3.5 rounded-xl border border-sky-200 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/20">
+              <div className="text-xs text-zinc-700 dark:text-zinc-300">
+                <p className="font-semibold">Carregue os CT-e (DACTE PDF ou XML).</p>
+                <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Os CNPJs cadastrados serão procurados diretamente no conteúdo do CT-e e associados ao vagão indicado.
+                </p>
+                {uploadedCtes.length > 0 && (
+                  <p className="mt-1 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                    {uploadedCtes.length} CT-e(s), {cteTransbordoLookup.byVagao.size} vagão(ões) com transbordo cadastrado e{' '}
+                    {enrichedRows.filter((row) => cteTransbordoLookup.byVagao.has(normalizarVagao(row.vagao))).length} linha(s) da planilha associada(s).
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <input
+                  ref={cteInputRef}
+                  type="file"
+                  multiple
+                  accept=".xml,.pdf"
+                  className="hidden"
+                  onChange={(event) => {
+                    const selected = event.target.files ? Array.from(event.target.files) : []
+                    event.target.value = ''
+                    if (selected.length > 0) void handleCteFilesSelected(selected)
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isParsingCtes}
+                  onClick={() => cteInputRef.current?.click()}
+                  className="text-xs h-8 gap-1.5 cursor-pointer border-sky-300 dark:border-sky-700"
+                >
+                  {isParsingCtes ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  {isParsingCtes ? 'Lendo CT-e...' : 'Selecionar CT-e (PDF/XML)'}
+                </Button>
+              </div>
+            </div>
+            {cteErrors.length > 0 && (
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                {cteErrors.map((error, index) => (
+                  <div key={`${index}-${error}`}>• {error}</div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Etapa 4: Resumo de Cruzamento Chave -> CFOP + Prévia */}
           <div className="space-y-2.5">
             <div className="grid grid-cols-3 gap-2.5">
               <div className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
@@ -625,7 +770,9 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
                   {hasNotesForLookup
                     ? 'Nenhum transbordo cadastrado foi encontrado nos arquivos. Fornecedor ficará vazio.'
-                    : 'Envie as notas para verificar se há transbordo cadastrado.'}
+                    : uploadedCtes.length > 0
+                      ? 'Nenhum CNPJ de transbordo cadastrado foi encontrado nos CT-e.'
+                      : 'Envie as notas ou os CT-e para verificar se há transbordo cadastrado.'}
                 </p>
               )}
             </div>
@@ -709,7 +856,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
             <Button
               type="button"
               size="sm"
-              disabled={isParsingNotes}
+              disabled={isParsingNotes || isParsingCtes}
               onClick={handleExport}
               className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-9 px-4 gap-1.5 font-bold cursor-pointer shadow-xs"
             >

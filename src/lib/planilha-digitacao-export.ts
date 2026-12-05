@@ -805,6 +805,7 @@ export function applyDigitacaoInputsToRows(
     cfopByNfe?: Map<string, string>
     noteInfoByChave?: Map<string, { cfop?: string; destNome?: string; destCnpj?: string }>
     transbordoNotes?: any[]
+    cteTransbordoByVagao?: Map<string, TransbordoDigitacaoMatch>
   }
 ): PlanilhaDigitacaoRow[] {
   const customData = (options.dataDigitacao || '').trim()
@@ -813,6 +814,7 @@ export function applyDigitacaoInputsToRows(
   const cfopNfeMap = options.cfopByNfe
   const noteInfoMap = options.noteInfoByChave
   const transbordoNotes = options.transbordoNotes || []
+  const cteTransbordoByVagao = options.cteTransbordoByVagao
 
   return rows.map((row) => {
     const cleanChave = normalizeChaveAcesso(row.chaveNf)
@@ -823,6 +825,9 @@ export function applyDigitacaoInputsToRows(
       (cleanNfe && cfopNfeMap ? cfopNfeMap.get(cleanNfe) : undefined) ||
       noteInfo?.cfop ||
       row.cfop
+    const cteTransbordo = cteTransbordoByVagao?.get(
+      row.vagao.toUpperCase().replace(/[^A-Z0-9]/g, '')
+    )
 
     const rawNoteDestCnpj = extractCnpj14(noteInfo?.destCnpj)
     const noteDestCadastro = noteInfo
@@ -860,8 +865,8 @@ export function applyDigitacaoInputsToRows(
       data: customData || row.data,
       hora: customHora || row.hora,
       cfop: matchedCfop || '',
-      fornecedor: getFornecedorTransbordoCnpj(cleanChave, transbordoNotes),
-      transbordo: getTransbordoForChave(cleanChave, transbordoNotes)?.nome || '',
+      fornecedor: cteTransbordo?.cnpj || getFornecedorTransbordoCnpj(cleanChave, transbordoNotes),
+      transbordo: cteTransbordo?.nome || getTransbordoForChave(cleanChave, transbordoNotes)?.nome || '',
       cnpjDest: noteDestCnpj || row.cnpjDest,
       operacao,
       bp,

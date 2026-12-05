@@ -1462,14 +1462,12 @@ export function resolveCustomTransbordoByCnpjInText(text?: string): CadastroTran
   if (!text) return null
 
   const transbordos = getCustomTransbordos().filter((transbordo) => transbordo.ativo !== false)
-  const cnpjMatches = text.match(/(?<!\d)(?:\d[\s./-]*){13}\d(?!\d)/g) || []
-
-  for (const match of cnpjMatches) {
-    const cnpj = match.replace(/\D/g, '')
+  for (const transbordo of transbordos) {
+    const cnpj = transbordo.cnpj?.replace(/\D/g, '') || ''
     if (cnpj.length !== 14) continue
 
-    const cadastro = transbordos.find((transbordo) => transbordo.cnpj?.replace(/\D/g, '') === cnpj)
-    if (cadastro) return cadastro
+    const cnpjPattern = cnpj.split('').join('[\\s./-]*')
+    if (new RegExp(`(?<!\\d)${cnpjPattern}(?!\\d)`).test(text)) return transbordo
   }
 
   return null

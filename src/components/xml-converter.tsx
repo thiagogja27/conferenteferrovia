@@ -1609,19 +1609,6 @@ export function XMLConverter() {
   const successCount = files.filter((f) => f.nfeData !== null).length
   const errorCount = files.filter((f) => f.error !== null).length
 
-  const totalValor = files.reduce((acc, f) => acc + (f.nfeData?.impostos?.valorTotal || 0), 0)
-  const totalPesoLiquido = files.reduce((acc, f) => {
-    const peso = extrairPesoFiscalDaNota(f);
-    if (peso > 0) return acc + peso;
-    const raw = f.nfeData?.transportador?.pesoLiquido || '0';
-    const num = parseFloat(String(raw).replace(/\./g, '').replace(',', '.'));
-    return acc + (isNaN(num) ? 0 : num);
-  }, 0);
-  const totalPesoBruto = files.reduce((acc, f) => {
-    const raw = f.nfeData?.transportador?.pesoBruto || '0'
-    const num = parseFloat(String(raw).replace(/\./g, '').replace(',', '.'))
-    return acc + (isNaN(num) ? 0 : num)
-  }, 0)
   const divergentCount = files.filter((f) => {
     if (!f.nfeData) return false
     const v = f.nfeData.verificacaoCNPJ || verifyChaveCNPJ(
@@ -2300,7 +2287,7 @@ export function XMLConverter() {
 
         {/* Painel de Indicadores Gerais (KPIs) quando há arquivos carregados */}
         {files.length > 0 && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+          <div className="grid grid-cols-2 gap-3 mb-6">
             <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
               <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
                 Total de Notas
@@ -2308,28 +2295,6 @@ export function XMLConverter() {
               <div className="flex items-baseline gap-1">
                 <span className="text-2xl font-extrabold text-foreground">{files.length}</span>
                 <span className="text-xs text-zinc-500">docs</span>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
-              <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
-                Valor Total das Notas
-              </span>
-              <div className="text-lg sm:text-xl font-extrabold text-indigo-600 dark:text-indigo-400 truncate">
-                {formatCurrency(totalValor)}
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
-              <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
-                Peso Líquido Total
-              </span>
-              <div className="text-lg sm:text-xl font-extrabold text-emerald-600 dark:text-emerald-400 truncate">
-                {totalPesoLiquido > 0
-                  ? `${totalPesoLiquido.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} kg`
-                  : totalPesoBruto > 0
-                  ? `${totalPesoBruto.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} kg (Bruto)`
-                  : 'N/A'}
               </div>
             </div>
 

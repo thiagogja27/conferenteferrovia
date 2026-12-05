@@ -147,12 +147,12 @@ export async function syncUserInDatabase(user: {
       await set(userRef, newProfile)
     }
 
-    // Garante que o mapa por e-mail também esteja atualizado
-    if (cleanEmail) {
+    // O mapa por e-mail é reservado às ações de supervisores; usuários comuns usam o próprio perfil.
+    if (cleanEmail && finalDept === 'supervisor') {
       const emailDeptRef = ref(db, `vlic_telemetry/user_departments/${cleanEmail}`)
       await set(emailDeptRef, finalDept)
-      setLocalCachedDepartment(email, finalDept)
     }
+    if (email) setLocalCachedDepartment(email, finalDept)
     setLocalCachedDepartment(user.uid, finalDept)
 
     return finalDept
@@ -248,23 +248,23 @@ export async function setUserDepartment(
   const cleanEmail = sanitizeEmailForFirebase(email)
 
   const db = getDatabaseInstance()
-  if (db) {
-    const userRef = ref(db, `vlic_telemetry/users/${targetUid}`)
-    const updates: Partial<UserDatabaseProfile> = {
-      departamento: newDept,
-      cargo: newDept === 'supervisor' ? 'Supervisor Operacional' : 'Colaborador / Conferente',
-      updatedAt: Date.now(),
-      updatedBy,
-    }
-    if (displayName) updates.displayName = displayName
-    if (email) updates.email = email
+  if (!db) throw new Error('Firebase Realtime Database não está conectado.')
 
-    await update(userRef, updates)
+  const userRef = ref(db, `vlic_telemetry/users/${targetUid}`)
+  const updates: Partial<UserDatabaseProfile> = {
+    departamento: newDept,
+    cargo: newDept === 'supervisor' ? 'Supervisor Operacional' : 'Colaborador / Conferente',
+    updatedAt: Date.now(),
+    updatedBy,
+  }
+  if (displayName) updates.displayName = displayName
+  if (email) updates.email = email
 
-    if (cleanEmail) {
-      const emailDeptRef = ref(db, `vlic_telemetry/user_departments/${cleanEmail}`)
-      await set(emailDeptRef, newDept)
-    }
+  await update(userRef, updates)
+
+  if (cleanEmail) {
+    const emailDeptRef = ref(db, `vlic_telemetry/user_departments/${cleanEmail}`)
+    await set(emailDeptRef, newDept)
   }
 
   if (email) setLocalCachedDepartment(email, newDept)
@@ -323,20 +323,13 @@ export async function predefineDepartmentByEmail(
  * Escuta todos os usuários cadastrados no banco de dados para gestão de acessos
  */
 export function subscribeAllUsersWithDepartments(
-  callback: (users: UserDatabaseProfile[]) => void
+  callback: (users: UserDatabaseProfile[]) => void,
+  onError?: (error: Error) => void
 ): () => void {
   const db = getDatabaseInstance()
   if (!db) {
-    // Fallback com usuários locais ou default
-    const defaults: UserDatabaseProfile[] = DEFAULT_SUPERVISOR_EMAILS.map((em, idx) => ({
-      uid: `default_sup_${idx}`,
-      email: em,
-      displayName: em.split('@')[0],
-      departamento: 'supervisor',
-      cargo: 'Supervisor Operacional',
-      lastLogin: Date.now(),
-    }))
-    callback(defaults)
+    callback([])
+    onError?.(new Error('Firebase Realtime Database não está conectado.'))
     return () => {}
   }
 
@@ -358,18 +351,9 @@ export function subscribeAllUsersWithDepartments(
       }
       callback(userList)
     } else {
-      // Nenhum usuário no banco ainda, gera lista padrão com os supervisores iniciais
-      const defaults: UserDatabaseProfile[] = DEFAULT_SUPERVISOR_EMAILS.map((em, idx) => ({
-        uid: `default_sup_${idx}`,
-        email: em,
-        displayName: em.split('@')[0],
-        departamento: 'supervisor',
-        cargo: 'Supervisor Operacional',
-        lastLogin: Date.now(),
-      }))
-      callback(defaults)
+      callback([])
     }
-  })
+  }, (error) => onError?.(error))
 
   return () => unsub()
 }

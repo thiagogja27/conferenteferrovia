@@ -37,6 +37,8 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     setErrorMessage(null)
     setSuccessMessage(null)
     setCompletedRows([])
+    setActiveResult(null)
+    setActiveFileName('')
     setActiveViewMode('desmembres')
 
     try {
@@ -81,6 +83,13 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
   const downloadCurrent = () => {
     if (activeResult) exportMrsExcelFile(activeResult)
   }
+
+  let previousWagon: string | null = null
+  let groupColorIndex = 0
+  const desmembreRowColors = [
+    'bg-amber-100 dark:bg-amber-950/70',
+    'bg-sky-100 dark:bg-sky-950/70',
+  ]
 
   return (
     <div className="space-y-5">
@@ -155,12 +164,23 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
               {displayedRows.length ? (
                 <table className="w-full text-xs">
                   <thead><tr className="border-b text-left"><th className="p-2"></th><th className="p-2">Vagão</th><th className="p-2">Bruto</th><th className="p-2">Peso Nota Vagão</th><th className="p-2">Data Emissão</th><th className="p-2">CNPJ Destinatário</th></tr></thead>
-                  <tbody>{displayedRows.map((row) => (
-                    <tr key={`${row.originalRowIndex}-${row.vagao}`} className="border-b hover:bg-zinc-50 dark:hover:bg-zinc-900">
+                  <tbody>{displayedRows.map((row) => {
+                    if (previousWagon !== row.vagao) {
+                      if (previousWagon !== null) groupColorIndex = 1 - groupColorIndex
+                      previousWagon = row.vagao
+                    }
+                    const isCompleted = completedRows.includes(row.originalRowIndex)
+                    const rowColor = isCompleted
+                      ? 'bg-emerald-100 dark:bg-emerald-950/70'
+                      : desmembreRowColors[groupColorIndex]
+
+                    return (
+                    <tr key={`${row.originalRowIndex}-${row.vagao}`} className={`border-b ${rowColor} hover:brightness-95 dark:hover:brightness-125`}>
                       <td className="p-2"><button onClick={() => setCompletedRows((current) => current.includes(row.originalRowIndex) ? current.filter((item) => item !== row.originalRowIndex) : [...current, row.originalRowIndex])}>{completedRows.includes(row.originalRowIndex) ? <CheckSquare className="h-4 w-4 text-emerald-600" /> : <Square className="h-4 w-4" />}</button></td>
                       <td className="p-2 font-semibold">{row.vagao}</td><td className="p-2">{row.bruto}</td><td className="p-2">{row.pesoNotaVagao}</td><td className="p-2">{row.dataEmissao}</td><td className="p-2">{row.cnpjDestFormatted || row.cnpjDest || '-'}</td>
                     </tr>
-                  ))}</tbody>
+                    )
+                  })}</tbody>
                 </table>
               ) : <p className="p-6 text-center text-sm text-zinc-500">Nenhum registro encontrado.</p>}
             </CardContent>

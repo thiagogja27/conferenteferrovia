@@ -76,6 +76,13 @@ function formatWeight(value: unknown): string {
   return String(kg)
 }
 
+function formatNotaWeight(value: unknown): string {
+  const text = String(value ?? '').trim()
+  const parsed = parseDecimal(value)
+  if (parsed === undefined) return text
+  return String(text.includes(',') || !Number.isInteger(parsed) ? Math.round(parsed * 1000) : parsed)
+}
+
 function formatDateOnly(value: unknown): string {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     const day = String(value.getDate()).padStart(2, '0')
@@ -131,9 +138,12 @@ export function generateMrsWorkbook(allRows: MrsRowData[], desmembreRows: MrsRow
 
 export function parseMrsExcelData(workbookData: ArrayBuffer | Uint8Array, fileName = 'resumo-mrs.xlsx'): MrsExtractionResult {
   const wb = XLSX.read(workbookData, { type: 'array', cellDates: true })
-  const sheetName = wb.SheetNames.find((name) => /mrs|resumo|dados/i.test(name)) || wb.SheetNames[0]
+  const sheetName = wb.SheetNames.find((name) => name.trim().toLowerCase() === 'dados')
+  if (!sheetName) {
+    throw new Error('Não é possível prosseguir com a importação do resumo MRS: a planilha não contém a aba obrigatória "Dados".')
+  }
   const ws = wb.Sheets[sheetName]
-  if (!ws) throw new Error('A planilha está vazia ou não contém abas válidas.')
+  if (!ws) throw new Error('A aba "Dados" está vazia ou não contém dados válidos.')
 
   const formatted = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, dateNF: 'dd/mm/yyyy' }) as unknown[][]
   const values = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true }) as unknown[][]
@@ -207,7 +217,7 @@ export function parseMrsExcelData(workbookData: ArrayBuffer | Uint8Array, fileNa
     const chaveRaw = colChaveNf >= 0 ? getCell(row, colChaveNf) : ''
     const cnpjDest = cleanCnpj(cnpjDestRaw)
     const bruto = formatWeight(colBruto >= 0 ? getCell(rawRow, colBruto) : '')
-    const pesoNotaVagao = formatWeight(colPesoNota >= 0 ? getCell(rawRow, colPesoNota) : '')
+    const pesoNotaVagao = formatNotaWeight(colPesoNota >= 0 ? getCell(rawRow, colPesoNota) : '')
     const dataEmissao = formatDateOnly(colData >= 0 ? getCell(rawRow, colData) : '')
 
     const raw: Record<string, unknown> = {}

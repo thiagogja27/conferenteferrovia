@@ -263,8 +263,8 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
   let lastWagonId: string | null = null
   let colorIndex = 0
   const colorClasses = [
-    'bg-amber-50/70 dark:bg-amber-950/20',
-    'bg-blue-50/70 dark:bg-blue-950/20',
+    'bg-amber-100 dark:bg-amber-950/70',
+    'bg-blue-100 dark:bg-blue-950/70',
   ]
 
   // 7. Agregações para o Dashboard Operacional (Trens por mês, Vagões por Destinatário, Peso por Mês)
@@ -722,12 +722,12 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
                               ([remetente, count]) => (
                                 <div
                                   key={remetente}
-                                  className="flex items-center justify-between p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-indigo-100 dark:border-indigo-900 text-xs shadow-2xs"
+                                  className="flex items-center justify-between p-2.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/80 border border-indigo-300 dark:border-indigo-700 text-xs shadow-2xs"
                                 >
-                                  <span className="font-semibold text-zinc-800 dark:text-zinc-200 truncate pr-2">
+                                  <span className="font-semibold text-indigo-950 dark:text-indigo-100 truncate pr-2">
                                     {remetente}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold font-mono text-[11px] shrink-0">
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-300 dark:bg-indigo-800 text-indigo-950 dark:text-indigo-50 font-bold font-mono text-[11px] shrink-0">
                                     {count}x
                                   </span>
                                 </div>
