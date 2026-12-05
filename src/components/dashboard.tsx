@@ -699,7 +699,8 @@ export function Dashboard({ files }: DashboardProps) {
 
     const toChartData = (
       counts: Record<string, number>,
-      filesMap: Record<string, DashboardFileItem[]>
+      filesMap: Record<string, DashboardFileItem[]>,
+      limit = 10
     ) =>
       Object.entries(counts)
         .map(([name, value]) => ({
@@ -714,7 +715,7 @@ export function Dashboard({ files }: DashboardProps) {
             name.startsWith("DESTINATÁRIO ("),
         }))
         .sort((a, b) => b.value - a.value)
-        .slice(0, 10)
+        .slice(0, limit)
 
     const totalAdjustedByAI = Object.keys(logisticsOverrides).length
 
@@ -798,6 +799,7 @@ export function Dashboard({ files }: DashboardProps) {
       destinatarios: destinatariosChartData,
       totalDestinatariosUnicos: Object.keys(destinatarioGroupCounts).length,
       terminais: toChartData(terminalCount, terminalFiles),
+      allTerminais: toChartData(terminalCount, terminalFiles, Object.keys(terminalCount).length),
       produtos: toChartData(produtoCount, produtoFiles),
       transbordos: toChartData(transbordoCount, transbordoFiles),
       vagoesPorTransbordo,
@@ -1030,6 +1032,92 @@ export function Dashboard({ files }: DashboardProps) {
       wb,
       `notas_${selectedGroup.category.toLowerCase()}_${cleanName}.xlsx`
     )
+  }
+
+  const handleExportAllNotesByTerminal = () => {
+    const terminalGroups = stats.allTerminais.filter((terminal) => terminal.relatedFiles.length > 0)
+    if (terminalGroups.length === 0) return
+
+    const headers = [
+      "DATA CHEGADA",
+      "PLACA/PREFIXO",
+      "DATA DA EMISSÃO",
+      "Nº DA CHAVE DE ACESSO FORNECEDOR",
+      "CNPJ FORNECEDOR (FORMULA)",
+      "Numero DANFE (FORMULA)",
+      "Série DANFE (FORMULA)",
+      "TERMINAL DE ENTREGA",
+    ]
+    const workbook = XLSX.utils.book_new()
+    const usedSheetNames = new Set<string>()
+
+    terminalGroups.forEach((terminal) => {
+      const rows: unknown[][] = []
+      const seenInvoiceKeys = new Set<string>()
+      const seenFiles = new Set<DashboardFileItem>()
+      terminal.relatedFiles.forEach((file) => {
+        const note = getNoteDetails(file, logisticsOverrides)
+        const accessKey = note.chave.replace(/\D/g, "")
+        const hasValidKey = /^\d{44}$/.test(accessKey)
+        const invoiceNumber = note.numero.trim()
+        const issuerCnpj = note.emitCNPJ.replace(/\D/g, "")
+        const invoiceIdentity = hasValidKey
+          ? `key:${accessKey}`
+          : invoiceNumber && invoiceNumber !== "S/N" && issuerCnpj
+            ? `invoice:${issuerCnpj}:${note.serie}:${invoiceNumber}`
+            : null
+
+        if (
+          (invoiceIdentity && seenInvoiceKeys.has(invoiceIdentity)) ||
+          (!invoiceIdentity && seenFiles.has(file))
+        ) {
+          return
+        }
+        if (invoiceIdentity) seenInvoiceKeys.add(invoiceIdentity)
+        seenFiles.add(file)
+
+        const rowIndex = rows.length + 3
+        rows.push([
+          "",
+          "",
+          note.dataEmissao || "",
+          hasValidKey ? accessKey : "",
+          hasValidKey ? { f: `MID(D${rowIndex}, 7, 14)` } : "",
+          hasValidKey ? { f: `MID(D${rowIndex}, 26, 9)` } : "",
+          hasValidKey ? { f: `MID(D${rowIndex}, 23, 3)` } : "",
+          terminal.fullName,
+        ])
+      })
+
+      if (rows.length === 0) return
+
+      const worksheet = XLSX.utils.aoa_to_sheet([[terminal.fullName], headers, ...rows])
+      worksheet["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }]
+      worksheet["!cols"] = [
+        { wch: 18 },
+        { wch: 18 },
+        { wch: 18 },
+        { wch: 48 },
+        { wch: 28 },
+        { wch: 24 },
+        { wch: 24 },
+      ]
+
+      const baseName = terminal.fullName
+        .replace(/[\\/?*[\]:]/g, "_")
+        .trim()
+        .slice(0, 31) || "Terminal"
+      let sheetName = baseName
+      let suffix = 2
+      while (usedSheetNames.has(sheetName.toLowerCase())) {
+        const suffixText = ` (${suffix++})`
+        sheetName = `${baseName.slice(0, 31 - suffixText.length)}${suffixText}`
+      }
+      usedSheetNames.add(sheetName.toLowerCase())
+      XLSX.utils.book_append_sheet(workbook, worksheet, sheetName)
+    })
+
+    XLSX.writeFile(workbook, "notas_por_terminal.xlsx")
   }
 
   if (files.filter((f) => f.nfeData !== null || (f.parsedData && f.parsedData !== null)).length === 0) {
@@ -1454,9 +1542,23 @@ export function Dashboard({ files }: DashboardProps) {
                   </span>
                 )}
               </span>
-              <span className="text-[11px] font-normal text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded">
-                Clique na barra
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-normal text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded">
+                  Clique na barra
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportAllNotesByTerminal}
+                  disabled={stats.terminais.length === 0}
+                  className="h-8 gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  aria-label="Carta de Correção"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Carta de Correção
+                </Button>
+              </div>
             </CardTitle>
           </CardHeader>
           <CardContent>
