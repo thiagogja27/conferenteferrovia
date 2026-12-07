@@ -231,7 +231,8 @@ export function XMLConverter() {
   const [activeTab, setActiveTab] = useState<string>('list')
   const [converterMode, setConverterMode] = useState<
     'xml-to-pdf' | 'pdf-to-xml' | 'mdf-x-excel' | 'mrs-guided' | 'conversor-resumo-rumo' | 'conversor-resumo-vli' | 'conversor-resumo-mrs' | 'conference-tools' | 'documentation' | 'realtime-monitor'
-  >('xml-to-pdf')
+  >('conversor-resumo-rumo')
+  const [activeModule, setActiveModule] = useState<'rumo' | 'vli' | 'mrs'>('rumo')
   const [mrsGuidedStep, setMrsGuidedStep] = useState<1 | 2 | 3>(1)
   const [mrsGuidedExcelFile, setMrsGuidedExcelFile] = useState<File | null>(null)
   const [mrsGuidedMdfReady, setMrsGuidedMdfReady] = useState(false)
@@ -278,7 +279,7 @@ export function XMLConverter() {
   useEffect(() => {
     if (authLoading) return
     if (converterMode === 'realtime-monitor' && !isRealtimeAdmin) {
-      setConverterMode('xml-to-pdf')
+      setConverterMode('conversor-resumo-mrs')
     }
   }, [converterMode, isRealtimeAdmin, authLoading])
 
@@ -1657,13 +1658,100 @@ export function XMLConverter() {
           </div>
 
           <div className='flex items-center gap-2'>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveModule('mrs')
+                setConverterMode('documentation')
+                updatePresence('Guia de Uso & Regras')
+              }}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                converterMode === 'documentation'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-zinc-200/80 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40'
+              }`}
+              title="Abrir Manual e Guia de Instruções do Sistema"
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Guia de Uso</span>
+            </button>
             <UserProfileHeader />
           </div>
         </div>
 
+        <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-3" role="tablist" aria-label="Módulos principais">
+          {([
+            { id: 'rumo', label: 'Resumo Rumo', mode: 'conversor-resumo-rumo', activeStyle: 'border-teal-400 bg-white text-zinc-900 shadow-xs ring-1 ring-teal-400/30 dark:border-teal-500 dark:bg-zinc-800 dark:text-zinc-50', presence: 'Conversor Resumo Rumo' },
+            { id: 'vli', label: 'Resumo VLI', mode: 'conversor-resumo-vli', activeStyle: 'border-sky-400 bg-white text-zinc-900 shadow-xs ring-1 ring-sky-400/30 dark:border-sky-500 dark:bg-zinc-800 dark:text-zinc-50', presence: 'Desmembre Resumo VLI' },
+            { id: 'mrs', label: 'Resumo MRS', mode: 'conversor-resumo-mrs', activeStyle: 'border-emerald-400 bg-white text-zinc-900 shadow-xs ring-1 ring-emerald-400/30 dark:border-emerald-500 dark:bg-zinc-800 dark:text-zinc-50', presence: 'Resumo MRS' },
+          ] as const).map((module) => (
+            <button
+              key={module.id}
+              type="button"
+              role="tab"
+              aria-selected={activeModule === module.id}
+              onClick={() => {
+                setActiveModule(module.id)
+                setConverterMode(module.mode)
+                updatePresence(module.presence)
+              }}
+              className={`rounded-xl border px-4 py-3 text-left text-sm font-bold transition-colors cursor-pointer ${
+                activeModule === module.id
+                  ? module.activeStyle
+                  : 'border-zinc-200 bg-white/60 text-zinc-600 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {module.label}
+            </button>
+          ))}
+        </div>
+
+        {activeModule === 'mrs' && (
+          <div className="mb-6 flex flex-wrap gap-2" role="tablist" aria-label="Recursos do Resumo MRS">
+            {([
+              { mode: 'conversor-resumo-mrs', label: 'Resumo MRS', icon: FileSpreadsheet, presence: 'Resumo MRS' },
+              { mode: 'mrs-guided', label: 'Fluxo guiado', icon: TrainTrack, presence: 'Fluxo Guiado MRS' },
+              { mode: 'mdf-x-excel', label: 'MDF x Vagões', icon: TrainTrack, presence: 'MDF x EXCEL (Vagões)' },
+              { mode: 'conference-tools', label: 'Ferramentas', icon: Wrench, presence: 'Ferramentas de Conferência' },
+              { mode: 'documentation', label: 'Guia de Uso', icon: BookOpen, presence: 'Guia de Uso & Regras' },
+              ...(isRealtimeAdmin
+                ? [{ mode: 'realtime-monitor' as const, label: 'Monitor Realtime', icon: Radio, presence: 'Monitoramento em Tempo Real' }]
+                : []),
+            ] as const).map((section) => {
+              const Icon = section.icon
+              const isSelected = converterMode === section.mode
+              return (
+                <button
+                  key={section.mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    setConverterMode(section.mode)
+                    if (section.mode === 'mrs-guided') {
+                      setMrsGuidedStep(1)
+                      setActiveTab('list')
+                    }
+                    if (section.mode === 'conference-tools') setActiveTab('tools')
+                    updatePresence(section.presence)
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'
+                      : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {section.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         {/* Seletor de Módulos (Menu Principal Intuitivo e Unificado) */}
-        <div className="mb-6">
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isRealtimeAdmin ? 'lg:grid-cols-7' : 'lg:grid-cols-6'} gap-2.5 bg-zinc-100/80 dark:bg-zinc-900 p-1.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800`}>
+        <div className="hidden">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isRealtimeAdmin ? 'lg:grid-cols-8' : 'lg:grid-cols-7'} gap-2.5 bg-zinc-100/80 dark:bg-zinc-900 p-1.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800`}>
             <button
               onClick={() => {
                 setConverterMode('xml-to-pdf')
@@ -1854,27 +1942,6 @@ export function XMLConverter() {
               </button>
             )}
 
-            <button
-              onClick={() => {
-                setConverterMode('documentation')
-                updatePresence('Guia de Uso & Regras')
-              }}
-              className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
-                converterMode === 'documentation'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 border-emerald-300 dark:border-emerald-600 shadow-xs'
-                  : 'bg-transparent border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-white/50 dark:hover:bg-zinc-800/50'
-              }`}
-            >
-              <div className="flex items-center gap-2 mb-1 w-full">
-                <div className={`p-1.5 rounded-lg ${converterMode === 'documentation' ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
-                  <BookOpen className="h-4 w-4" />
-                </div>
-                <span className="text-xs font-bold truncate">Guia de Uso</span>
-              </div>
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
-                Manual e Dicas
-              </span>
-            </button>
           </div>
         </div>
 
@@ -1917,7 +1984,7 @@ export function XMLConverter() {
           </Card>
         )}
 
-        <div className={converterMode === 'xml-to-pdf' || (converterMode === 'mrs-guided' && mrsGuidedStep === 1) ? 'block' : 'hidden'}>
+        <div className="block">
           {/* Upload Area */}
           <Card className='mb-6 shadow-xs border-zinc-200 dark:border-zinc-800'>
               <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3">
@@ -1972,7 +2039,10 @@ export function XMLConverter() {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setConverterMode('documentation')}
+                    onClick={() => {
+                      setActiveModule('mrs')
+                      setConverterMode('documentation')
+                    }}
                     className="text-xs h-7 px-2.5 gap-1.5 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer"
                     title="Abrir Manual e Guia de Instruções do Sistema"
                   >
@@ -3141,7 +3211,10 @@ export function XMLConverter() {
             </Card>
           )}
           <MDFExcelComparator
-            onOpenDoc={() => setConverterMode('documentation')}
+            onOpenDoc={() => {
+              setActiveModule('mrs')
+              setConverterMode('documentation')
+            }}
             onExcelSelected={setMrsGuidedExcelFile}
             onComparisonReady={setMrsGuidedMdfReady}
             guidedFileUpload={converterMode === 'mrs-guided' && mrsGuidedStep === 2}
