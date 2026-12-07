@@ -4,11 +4,16 @@ import { extractCfopFromNote, extractMercadoria, parseNFE } from '@/lib/nfe-pars
 import { extractPdfTextWithPdfJs, parsePdfClientSide } from '@/lib/client-pdf-parser'
 import { parseMultiDanfePdf } from '@/lib/pdf-text-parser'
 import type { RumoExtractionResult } from '@/lib/rumo-pdf-parser'
-import { formatCnpj, normalizeVliWagonPlate, type VliExtractionResult } from '@/lib/vli-excel-parser'
+import {
+  formatCnpj,
+  normalizeVliWagonPlate,
+  type VliExtractionResult,
+} from '@/lib/vli-excel-parser'
 import {
   resolveDestinatarioCadastro,
   resolveCustomTransbordoByCnpjInText,
   resolveTransbordoForDigitacaoNote,
+  refreshCustomTransbordosFromFirebase,
   type TransbordoDigitacaoMatch,
 } from '@/lib/cadastros-logisticos-service'
 import type { MrsExtractionResult } from '@/lib/mrs-excel-parser'
@@ -253,6 +258,7 @@ function findRawRowValue(rawRow: Record<string, any> | undefined, pattern: RegEx
 }
 
 function getTransbordoForChave(chaveNf: string, loadedNotes: any[] = []): TransbordoDigitacaoMatch | null {
+  // A chave só relaciona a nota à linha; o CNPJ cadastrado é procurado no conteúdo da nota.
   const cleanKey = normalizeChaveAcesso(chaveNf)
   if (cleanKey.length !== 44) return null
 
@@ -606,6 +612,12 @@ export async function parseNotesForCfop(
 ): Promise<{ entries: LoadedNoteSummary[]; errors: string[] }> {
   const entries: LoadedNoteSummary[] = []
   const errors: string[] = []
+  try {
+    await refreshCustomTransbordosFromFirebase()
+  } catch (error) {
+    console.error('Erro ao atualizar cadastro de transbordos do Firebase:', error)
+    errors.push('Não foi possível atualizar os transbordos do Firebase; será usado o cadastro local.')
+  }
 
   type RawEntry = { name: string; lowerName: string; getBuffer: () => Promise<ArrayBuffer>; getText?: () => Promise<string> }
   const expanded: RawEntry[] = []
@@ -758,9 +770,15 @@ export async function parseNotesForCfop(
               sub.parsedData?.infCpl,
               sub.xml,
             ].filter(Boolean).join(' ')
-            const transbordoInfo = documentTransbordoInfo.transbordoCnpj
-              ? documentTransbordoInfo
-              : getDclTransbordoInfo(childDclContext)
+            const noteTransbordoInfo = getTransbordoNoteInfo(
+              sub.nfeData?.informacoesComplementares || sub.parsedData?.infCpl,
+              sub.xml
+            )
+            const transbordoInfo = noteTransbordoInfo.transbordoCnpj
+              ? noteTransbordoInfo
+              : documentTransbordoInfo.transbordoCnpj
+                ? documentTransbordoInfo
+                : getDclTransbordoInfo(childDclContext)
             const nfeRaw =
               sub.nfeData?.numeroNFe ||
               sub.nfeData?.nfe ||
@@ -865,8 +883,14 @@ export function applyDigitacaoInputsToRows(
       data: customData || row.data,
       hora: customHora || row.hora,
       cfop: matchedCfop || '',
-      fornecedor: cteTransbordo?.cnpj || getFornecedorTransbordoCnpj(cleanChave, transbordoNotes),
-      transbordo: cteTransbordo?.nome || getTransbordoForChave(cleanChave, transbordoNotes)?.nome || '',
+      fornecedor: cteTransbordo?.cnpj
+        || getFornecedorTransbordoCnpj(cleanChave, transbordoNotes)
+        || row.fornecedor
+        || '',
+      transbordo: cteTransbordo?.nome
+        || getTransbordoForChave(cleanChave, transbordoNotes)?.nome
+        || row.transbordo
+        || '',
       cnpjDest: noteDestCnpj || row.cnpjDest,
       operacao,
       bp,

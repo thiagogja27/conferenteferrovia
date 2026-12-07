@@ -1125,6 +1125,26 @@ export function getCustomTransbordos(): CadastroTransbordo[] {
   return loadLocalCustomTransbordos()
 }
 
+export async function refreshCustomTransbordosFromFirebase(): Promise<void> {
+  const db = getDatabaseInstance()
+  if (!db) return
+
+  const snapshot = await get(ref(db, 'cadastros_logisticos/transbordos'))
+  if (!snapshot.exists()) return
+
+  const remoteValue = snapshot.val()
+  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) return
+
+  const merged = new Map<string, CadastroTransbordo>()
+  loadLocalCustomTransbordos().forEach((item) => merged.set(item.id, item))
+  Object.values(remoteValue).forEach((value) => {
+    const item = value as CadastroTransbordo
+    if (item?.id) merged.set(item.id, item)
+  })
+
+  saveLocalCustomTransbordos(Array.from(merged.values()))
+}
+
 export async function saveCustomTransbordo(
   item: Omit<CadastroTransbordo, 'id' | 'isSistema' | 'criadoEm'> & { id?: string }
 ): Promise<CadastroTransbordo> {
@@ -1461,7 +1481,7 @@ export function resolveCustomTransbordoFromText(text?: string): CadastroTransbor
 export function resolveCustomTransbordoByCnpjInText(text?: string): CadastroTransbordo | null {
   if (!text) return null
 
-  const transbordos = getCustomTransbordos().filter((transbordo) => transbordo.ativo !== false)
+  const transbordos = getAllTransbordos().filter((transbordo) => transbordo.ativo !== false)
   for (const transbordo of transbordos) {
     const cnpj = transbordo.cnpj?.replace(/\D/g, '') || ''
     if (cnpj.length !== 14) continue

@@ -698,6 +698,7 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
           rows={mapVliToDigitacaoRows(activeResult, loadedFiles)}
           baseFileName={activeResult.metadata.prefixoTrem || activeResult.outputFileName}
           sourceLabel="Resumo VLI"
+          enableCteLookup={false}
           loadedNotes={loadedFiles}
           onNotify={onNotify}
         />

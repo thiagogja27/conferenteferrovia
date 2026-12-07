@@ -33,6 +33,7 @@ interface PlanilhaDigitacaoModalProps {
   rows: PlanilhaDigitacaoRow[]
   baseFileName: string
   sourceLabel: string
+  enableCteLookup?: boolean
   loadedNotes?: any[]
   onNotify?: (message: string, type?: 'success' | 'warning' | 'error') => void
 }
@@ -150,6 +151,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
   rows,
   baseFileName,
   sourceLabel,
+  enableCteLookup = true,
   loadedNotes = [],
   onNotify,
 }) => {
@@ -265,9 +267,9 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       cfopByNfe,
       noteInfoByChave,
       transbordoNotes: [...loadedNotes, ...uploadedNotes],
-      cteTransbordoByVagao: cteTransbordoLookup.byVagao,
+      cteTransbordoByVagao: enableCteLookup ? cteTransbordoLookup.byVagao : undefined,
     })
-  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave, loadedNotes, uploadedNotes, cteTransbordoLookup])
+  }, [rows, dataDigitacao, horaDigitacao, cfopByChave, cfopByNfe, noteInfoByChave, loadedNotes, uploadedNotes, cteTransbordoLookup, enableCteLookup])
 
   const matchStats = useMemo(() => {
     let withChave = 0
@@ -291,11 +293,13 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       const match = resolveTransbordoForDigitacaoNote(note)
       if (match) matchesByCnpj.set(match.cnpj.replace(/\D/g, '') || match.nome, match)
     }
-    for (const match of cteTransbordoLookup.transbordos) {
-      matchesByCnpj.set(match.cnpj.replace(/\D/g, '') || match.nome, match)
+    if (enableCteLookup) {
+      for (const match of cteTransbordoLookup.transbordos) {
+        matchesByCnpj.set(match.cnpj.replace(/\D/g, '') || match.nome, match)
+      }
     }
     return [...matchesByCnpj.values()]
-  }, [loadedNotes, uploadedNotes, cteTransbordoLookup])
+  }, [loadedNotes, uploadedNotes, cteTransbordoLookup, enableCteLookup])
   const hasNotesForLookup = loadedNotes.length > 0 || uploadedNotes.length > 0
 
   const handleCteFilesSelected = async (fileList: FileList | File[] | null) => {
@@ -609,7 +613,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
                       Arraste arquivos XML, PDF (DANFE), ZIP ou pastas das notas aqui
                     </div>
                     <p className="text-[11px] text-zinc-500 max-w-md">
-                      O sistema compara as chaves de acesso para preencher o <strong>CFOP</strong> e procura transbordos cadastrados nos arquivos para preencher <strong>Fornecedor</strong>.
+                      Para transbordo, procura no conteúdo de cada nota o CNPJ cadastrado e preenche o nome e o CNPJ na planilha; a chave só associa a nota à linha correspondente. Para CFOP, o cruzamento é feito pela chave.
                     </p>
                     <div className="flex items-center gap-2 mt-1 flex-wrap justify-center">
                       <Button
@@ -646,7 +650,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
             )}
           </div>
 
-          {/* Etapa 3: CT-e para associar transbordo ao vagão */}
+          {enableCteLookup && (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
@@ -718,13 +722,14 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
-          {/* Etapa 4: Resumo de Cruzamento Chave -> CFOP + Prévia */}
+          {/* Resumo de Cruzamento Chave -> CFOP + Prévia */}
           <div className="space-y-2.5">
             <div className="grid grid-cols-3 gap-2.5">
               <div className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
                 <span className="text-[10px] font-bold uppercase text-zinc-400 block">
-                  Registros do Resumo
+                  {enableCteLookup ? '4. Registros do Resumo' : '3. Registros do Resumo'}
                 </span>
                 <span className="text-lg font-extrabold text-foreground">
                   {matchStats.total}
@@ -769,10 +774,12 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
               ) : (
                 <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
                   {hasNotesForLookup
-                    ? 'Nenhum transbordo cadastrado foi encontrado nos arquivos. Fornecedor ficará vazio.'
-                    : uploadedCtes.length > 0
+                    ? 'Nenhum transbordo cadastrado foi encontrado nas notas. Fornecedor ficará vazio.'
+                    : enableCteLookup && uploadedCtes.length > 0
                       ? 'Nenhum CNPJ de transbordo cadastrado foi encontrado nos CT-e.'
-                      : 'Envie as notas ou os CT-e para verificar se há transbordo cadastrado.'}
+                      : enableCteLookup
+                        ? 'Envie notas ou CT-e para verificar se há transbordo cadastrado.'
+                        : 'Envie as notas fiscais para verificar se há CNPJ de transbordo cadastrado.'}
                 </p>
               )}
             </div>
