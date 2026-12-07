@@ -613,10 +613,17 @@ export async function parseNotesForCfop(
   const entries: LoadedNoteSummary[] = []
   const errors: string[] = []
   try {
-    await refreshCustomTransbordosFromFirebase()
+    const { remoteCount } = await refreshCustomTransbordosFromFirebase()
+    if (remoteCount === 0) {
+      errors.push(
+        'O Firebase não retornou cadastros personalizados de transbordo. Confira se este computador está conectado ao mesmo banco dos outros.'
+      )
+    }
   } catch (error) {
     console.error('Erro ao atualizar cadastro de transbordos do Firebase:', error)
-    errors.push('Não foi possível atualizar os transbordos do Firebase; será usado o cadastro local.')
+    errors.push(
+      'Não foi possível ler os cadastros de transbordo do Firebase. Confira a conexão e se este computador usa o mesmo banco dos outros; será usado o cadastro local.'
+    )
   }
 
   type RawEntry = { name: string; lowerName: string; getBuffer: () => Promise<ArrayBuffer>; getText?: () => Promise<string> }

@@ -1125,24 +1125,34 @@ export function getCustomTransbordos(): CadastroTransbordo[] {
   return loadLocalCustomTransbordos()
 }
 
-export async function refreshCustomTransbordosFromFirebase(): Promise<void> {
+export async function refreshCustomTransbordosFromFirebase(): Promise<{ remoteCount: number }> {
   const db = getDatabaseInstance()
-  if (!db) return
+  if (!db) throw new Error('Firebase Realtime Database não está disponível.')
 
   const snapshot = await get(ref(db, 'cadastros_logisticos/transbordos'))
-  if (!snapshot.exists()) return
+  if (!snapshot.exists()) return { remoteCount: 0 }
 
   const remoteValue = snapshot.val()
-  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) return
+  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) {
+    return { remoteCount: 0 }
+  }
 
   const merged = new Map<string, CadastroTransbordo>()
   loadLocalCustomTransbordos().forEach((item) => merged.set(item.id, item))
-  Object.values(remoteValue).forEach((value) => {
+  const remoteEntries = Object.entries(remoteValue)
+  let remoteCount = 0
+  remoteEntries.forEach(([key, value]) => {
+    if (!value || typeof value !== 'object') return
     const item = value as CadastroTransbordo
-    if (item?.id) merged.set(item.id, item)
+    const id = item.id || key
+    if (item.cnpj && item.cnpj.replace(/\D/g, '').length === 14 && id) {
+      merged.set(id, { ...item, id })
+      remoteCount++
+    }
   })
 
   saveLocalCustomTransbordos(Array.from(merged.values()))
+  return { remoteCount }
 }
 
 export async function saveCustomTransbordo(
