@@ -246,7 +246,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
       })
       if (!transbordo) continue
 
-      byCnpj.set(transbordo.cnpj.replace(/\D/g, ''), transbordo)
+      byCnpj.set(transbordo.cnpj.replace(/\D/g, '') || transbordo.nome, transbordo)
       for (const cteVagao of cte.vagoes || []) {
         const vagao = normalizarVagao(cteVagao.vagaoCompleto || cteVagao.vagaoNormalizado)
         if (vagao) byVagao.set(vagao, transbordo)
@@ -289,10 +289,10 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
     const matchesByCnpj = new Map<string, { nome: string; cnpj: string }>()
     for (const note of [...loadedNotes, ...uploadedNotes]) {
       const match = resolveTransbordoForDigitacaoNote(note)
-      if (match) matchesByCnpj.set(match.cnpj.replace(/\D/g, ''), match)
+      if (match) matchesByCnpj.set(match.cnpj.replace(/\D/g, '') || match.nome, match)
     }
     for (const match of cteTransbordoLookup.transbordos) {
-      matchesByCnpj.set(match.cnpj.replace(/\D/g, ''), match)
+      matchesByCnpj.set(match.cnpj.replace(/\D/g, '') || match.nome, match)
     }
     return [...matchesByCnpj.values()]
   }, [loadedNotes, uploadedNotes, cteTransbordoLookup])
@@ -760,7 +760,7 @@ export const PlanilhaDigitacaoModal: React.FC<PlanilhaDigitacaoModalProps> = ({
               {transbordoMatches.length > 0 ? (
                 <ul className="mt-2 space-y-1 text-xs text-zinc-700 dark:text-zinc-300">
                   {transbordoMatches.map((match) => (
-                    <li key={match.cnpj} className="flex flex-wrap justify-between gap-x-4">
+                    <li key={match.cnpj || match.nome} className="flex flex-wrap justify-between gap-x-4">
                       <span>{match.nome}</span>
                       <span className="font-mono">{match.cnpj}</span>
                     </li>

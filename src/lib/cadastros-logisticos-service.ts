@@ -1478,6 +1478,27 @@ export interface TransbordoDigitacaoMatch {
   cnpj: string
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function resolveTransbordoByNameInText(text: string): CadastroTransbordo | null {
+  const haystack = normalizeSearch(text)
+  if (!/\bTRANSBORDO\b/.test(haystack)) return null
+
+  const transbordos = getAllTransbordos().filter((transbordo) => transbordo.ativo !== false)
+  for (const transbordo of transbordos) {
+    const names = [transbordo.nome, ...(transbordo.aliases || [])]
+      .map((name) => normalizeSearch(name))
+      .filter((name) => name.length >= 5)
+    const found = names.some((name) =>
+      new RegExp(`(?<![A-Z0-9])${escapeRegExp(name)}(?![A-Z0-9])`).test(haystack)
+    )
+    if (found) return transbordo
+  }
+  return null
+}
+
 export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
   if (!note || note.error) return null
 
@@ -1494,13 +1515,14 @@ export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitaca
     note.nfeData?.transbordoCnpj,
     note.parsedData?.transbordoCnpj,
   ].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).join(' ')
-  const cadastro = resolveCustomTransbordoByCnpjInText(noteText)
+  const cadastro =
+    resolveCustomTransbordoByCnpjInText(noteText) || resolveTransbordoByNameInText(noteText)
 
-  if (!cadastro?.cnpj) return null
-  const digits = cadastro.cnpj.replace(/\D/g, '')
+  if (!cadastro) return null
+  const digits = (cadastro.cnpj || '').replace(/\D/g, '')
   const cnpj = digits.length === 14
     ? `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`
-    : cadastro.cnpj
+    : cadastro.cnpj || ''
   return { nome: cadastro.nome, cnpj }
 }
 
