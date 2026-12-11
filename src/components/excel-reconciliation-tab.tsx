@@ -384,7 +384,6 @@ function buildAuditSnippet(f: ProcessedFile, qtdNota: number, key: string, match
 interface ExcelReconciliationTabProps {
   files: ProcessedFile[]
   speakText?: (text: string) => void
-  onSelectFile?: (index: number) => void
   externalAuditMap?: Record<string, WeightAuditItemResult>
   onUpdateAuditMap?: (map: Record<string, WeightAuditItemResult>) => void
   sharedExcelFile?: File | null
@@ -393,7 +392,6 @@ interface ExcelReconciliationTabProps {
 export function ExcelReconciliationTab({
   files,
   speakText,
-  onSelectFile,
   externalAuditMap,
   onUpdateAuditMap,
   sharedExcelFile,

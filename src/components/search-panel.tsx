@@ -24,7 +24,6 @@ interface ProcessedFile {
 
 interface SearchPanelProps {
   files: Array<ProcessedFile>
-  onSelectFile?: (index: number) => void
 }
 
 interface SearchResult {
@@ -36,7 +35,7 @@ interface SearchResult {
   contextWords: string[]
 }
 
-export function SearchPanel({ files, onSelectFile }: SearchPanelProps) {
+export function SearchPanel({ files }: SearchPanelProps) {
   const [searchTerm, setSearchTerm] = useState("")
   const [searchMode, setSearchMode] = useState<"exact" | "context">("exact")
   const [results, setResults] = useState<SearchResult[]>([])
@@ -311,8 +310,7 @@ export function SearchPanel({ files, onSelectFile }: SearchPanelProps) {
                   {results.map((result, i) => (
                     <div
                       key={i}
-                      className="cursor-pointer rounded-lg border p-3 transition-colors hover:bg-muted/50"
-                      onClick={() => onSelectFile?.(result.fileIndex)}
+                      className="rounded-lg border p-3"
                     >
                       <div className="flex items-start gap-2">
                         <FileText className="mt-0.5 h-4 w-4 flex-shrink-0 text-muted-foreground" />

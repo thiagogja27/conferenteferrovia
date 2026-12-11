@@ -1,3 +1,25 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+.module-attention {
+  animation: module-attention-pulse 2s ease-in-out infinite;
+}
+
+@keyframes module-attention-pulse {
+  0%, 100% {
+    background-color: #ffe4e6;
+    border-color: #fda4af;
+  }
+
+  50% {
+    background-color: #fda4af;
+    border-color: #e11d48;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .module-attention {
+    animation: none;
+  }
+}

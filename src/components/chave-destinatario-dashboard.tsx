@@ -81,12 +81,10 @@ export interface ChaveDestinatarioItem {
   statusDetails: string
   matchesEmitente: boolean
   matchesDestinatario: boolean
-  rawFile: any
 }
 
 interface ChaveDestinatarioDashboardProps {
   files: any[]
-  onSelectFile?: (file: any) => void
 }
 
 const STATUS_COLORS = {
@@ -95,10 +93,7 @@ const STATUS_COLORS = {
   'NÃO INFORMADO': '#f59e0b', // Âmbar
 }
 
-export function ChaveDestinatarioDashboard({
-  files,
-  onSelectFile,
-}: ChaveDestinatarioDashboardProps) {
+export function ChaveDestinatarioDashboard({ files }: ChaveDestinatarioDashboardProps) {
   const [filterStatus, setFilterStatus] = useState<'TODOS' | 'DIVERGENTES' | 'IGUAIS' | 'NÃO INFORMADO'>('TODOS')
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedDestinatario, setSelectedDestinatario] = useState<string>('TODOS')
@@ -267,7 +262,6 @@ export function ChaveDestinatarioDashboard({
         statusDetails: vCNPJ.details,
         matchesEmitente: vCNPJ.matchesEmitente,
         matchesDestinatario: vCNPJ.matchesDestinatario,
-        rawFile: f,
       }
     })
   }, [files, cadastrosVersion])
@@ -560,27 +554,7 @@ export function ChaveDestinatarioDashboard({
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho do Dashboard */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-zinc-900 via-indigo-950 to-zinc-900 text-white shadow-lg border border-indigo-900/40">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="p-2 rounded-xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300">
-              <Scale className="h-6 w-6" />
-            </div>
-            <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-              Divergência: Chave vs Destinatário
-            </h2>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
-              Auditoria Fiscal e Logística
-            </span>
-          </div>
-          <p className="text-xs text-zinc-300 max-w-2xl leading-relaxed">
-            Confronto analítico entre o CNPJ embutido na Chave de Acesso (44 dígitos, posições 7 a 20)
-            e o CNPJ do Destinatário da nota fiscal, apresentando com precisão as notas conformes e divergentes.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+      <div className="flex items-center justify-end gap-2 flex-wrap sm:flex-nowrap">
           <Button
             type="button"
             size="sm"
@@ -604,7 +578,6 @@ export function ChaveDestinatarioDashboard({
               Copiar Chaves Divergentes
             </Button>
           )}
-        </div>
       </div>
 
       {/* Alerta de Cópia em Lote */}
@@ -1357,19 +1330,6 @@ export function ChaveDestinatarioDashboard({
                         </div>
                       </div>
 
-                      {onSelectFile && (
-                        <div className="pt-1 flex justify-end">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => onSelectFile(item.rawFile)}
-                            className="text-xs h-7 text-indigo-600 dark:text-indigo-400 cursor-pointer"
-                          >
-                            Abrir Nota na Lista Principal
-                          </Button>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
