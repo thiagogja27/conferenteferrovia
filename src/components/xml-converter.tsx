@@ -2020,7 +2020,7 @@ export function XMLConverter() {
                 {mrsGuidedStep < 3 && (
                   <Button
                     size="sm"
-                    disabled={mrsGuidedStep === 1 ? files.length === 0 : !mrsGuidedExcelFile || !mrsGuidedMdfReady}
+                    disabled={mrsGuidedStep === 1 && files.length === 0}
                     onClick={() => setMrsGuidedStep((step) => (step + 1) as 1 | 2 | 3)}
                   >
                     {mrsGuidedStep === 1 ? 'Avançar para MDF x vagões' : 'Avançar para notas x Excel'}
