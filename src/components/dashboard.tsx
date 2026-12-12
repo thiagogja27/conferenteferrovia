@@ -93,6 +93,7 @@ export interface DashboardFileItem {
 
 interface DashboardProps {
   files: DashboardFileItem[]
+  compositionName?: string
 }
 
 const COLORS = [
@@ -115,6 +116,9 @@ export function getNoteDetails(
   let nfe = f.nfeData
   const parsed = f.parsedData
   const rawXml = f.xmlContent || f.xmlGerado || ""
+  const rawSnippet = [f.rawSnippet, parsed?.rawSnippet]
+    .filter((snippet): snippet is string => typeof snippet === "string" && Boolean(snippet.trim()))
+    .join(" ")
 
   if (!nfe && rawXml) {
     try {
@@ -144,7 +148,7 @@ export function getNoteDetails(
       : ""
 
   const rawDestCnpj = nfe?.destinatario?.cpfCnpj || parsed?.destCNPJ || ""
-  const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || rawXml || f.rawSnippet || ""
+  const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || rawXml || rawSnippet
 
   let destNome = sanitizeDestinatarioNome(
     rawDestNome,
@@ -222,7 +226,7 @@ export function getNoteDetails(
     nfeData: nfe,
     parsedData: parsed,
     infCpl,
-    rawSnippet: f.rawSnippet,
+    rawSnippet,
     xmlContent: rawXml,
   })
   const transbordo = registeredTransbordo?.nome || "Não Informado"
@@ -294,29 +298,44 @@ export function getNoteDetails(
 
   // Extração inteligente de vagões do documento (DCL, DANFE, XML, Placa ou Informações Complementares)
   let vagoes = extractVagoesFromDocument({
-    text: `${f.fileName || ""} ${f.rawSnippet || ""}`,
+    text: `${f.fileName || ""} ${rawSnippet}`,
     xmlContent: f.xmlContent || f.xmlGerado,
     placa: placa,
-    rawSnippet: f.rawSnippet,
+    rawSnippet,
     infCpl: infCpl,
   })
 
-  // Se não houver placa/código de vagão no documento, considerar a pasta inputada
+  // Inclui também o identificador da pasta, mesmo quando o documento contém vagões.
   const folderName = extractFolderName(f)
-  if (vagoes.length === 0 && folderName) {
-    const vagoesFromFolder = extractVagoesFromDocument({ text: folderName })
-    if (vagoesFromFolder.length > 0) {
-      vagoes = vagoesFromFolder
-    } else {
-      vagoes = [
-        {
-          identificador: folderName,
-          serie: "PASTA",
-          numero: folderName,
-          origemDoc: "PASTA_INPUT",
-        },
-      ]
+  const vagoesFromFolder = folderName
+    ? extractVagoesFromDocument({ text: folderName })
+      .map((vagao) => ({ ...vagao, origemDoc: "PASTA_INPUT" }))
+    : []
+  const vagoesByNumeral = new Map<string, ExtractedVagao>()
+
+  for (const vagao of [...vagoesFromFolder, ...vagoes]) {
+    const identifier = vagao.numero || vagao.identificador
+    const key = getVagaoNumeralKey(identifier) || identifier.trim().toUpperCase()
+    if (!key) continue
+
+    const existing = vagoesByNumeral.get(key)
+    if (!existing) {
+      vagoesByNumeral.set(key, vagao)
+    } else if (vagao.serie && (!existing.serie || existing.serie.length < vagao.serie.length)) {
+      existing.serie = vagao.serie
+      existing.numero = vagao.numero || existing.numero
+      existing.identificador = `${vagao.serie}-${existing.numero}`
     }
+  }
+
+  vagoes = [...vagoesByNumeral.values()]
+  if (vagoes.length === 0 && folderName) {
+    vagoes = [{
+      identificador: folderName,
+      serie: "PASTA",
+      numero: folderName,
+      origemDoc: "PASTA_INPUT",
+    }]
   }
   const primaryVagao = vagoes.length > 0 ? vagoes[0].identificador : ""
   const allVagoesStr = vagoes.map((v) => v.identificador).join(", ")
@@ -367,7 +386,7 @@ export function getNoteDetails(
   }
 }
 
-export function Dashboard({ files }: DashboardProps) {
+export function Dashboard({ files, compositionName }: DashboardProps) {
   const [selectedGroup, setSelectedGroup] = useState<{
     category: string
     fullName: string
@@ -1079,7 +1098,7 @@ export function Dashboard({ files }: DashboardProps) {
         const rowIndex = rows.length + 3
         rows.push([
           "",
-          "",
+          compositionName?.trim() || "",
           note.dataEmissao || "",
           hasValidKey ? accessKey : "",
           hasValidKey ? { f: `MID(D${rowIndex}, 7, 14)` } : "",
@@ -1167,7 +1186,7 @@ export function Dashboard({ files }: DashboardProps) {
       </div>
 
       {dashboardView === "chave-destinatario" ? (
-        <ChaveDestinatarioDashboard files={files} />
+        <ChaveDestinatarioDashboard files={files} compositionName={compositionName} />
       ) : (
         <>
           {/* Banner de Auditoria e Ajuste com IA para Dados Não Informados */}

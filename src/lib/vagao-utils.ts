@@ -76,7 +76,9 @@ export function extractFolderName(pathOrItem?: string | { fileName?: string; fil
   if (typeof pathOrItem === 'string') {
     raw = pathOrItem
   } else {
-    raw = pathOrItem.originalPath || pathOrItem.filePath || pathOrItem.fileName || ''
+    const paths = [pathOrItem.originalPath, pathOrItem.filePath]
+      .filter((path): path is string => Boolean(path?.trim()))
+    raw = paths.find((path) => /[\\/]/.test(path)) || paths[0] || pathOrItem.fileName || ''
   }
   if (!raw) return null
 

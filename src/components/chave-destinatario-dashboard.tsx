@@ -85,6 +85,7 @@ export interface ChaveDestinatarioItem {
 
 interface ChaveDestinatarioDashboardProps {
   files: any[]
+  compositionName?: string
 }
 
 const STATUS_COLORS = {
@@ -93,7 +94,7 @@ const STATUS_COLORS = {
   'NÃO INFORMADO': '#f59e0b', // Âmbar
 }
 
-export function ChaveDestinatarioDashboard({ files }: ChaveDestinatarioDashboardProps) {
+export function ChaveDestinatarioDashboard({ files, compositionName }: ChaveDestinatarioDashboardProps) {
   const [filterStatus, setFilterStatus] = useState<'TODOS' | 'DIVERGENTES' | 'IGUAIS' | 'NÃO INFORMADO'>('TODOS')
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedDestinatario, setSelectedDestinatario] = useState<string>('TODOS')
@@ -607,6 +608,11 @@ export function ChaveDestinatarioDashboard({ files }: ChaveDestinatarioDashboard
             <div className="text-2xl font-extrabold text-zinc-900 dark:text-zinc-50">
               {stats.total}
             </div>
+            {compositionName?.trim() && (
+              <p className="mt-1 truncate text-xs text-indigo-700 dark:text-indigo-300" title={compositionName}>
+                Composição: <span className="font-semibold">{compositionName}</span>
+              </p>
+            )}
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 flex items-center justify-between">
               <span>{stats.valorTotal > 0 ? `R$ ${stats.valorTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '100% dos documentos'}</span>
               <span className="text-indigo-600 dark:text-indigo-400 font-bold">Ver todas</span>

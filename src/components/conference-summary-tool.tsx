@@ -6,29 +6,146 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import {
   ConferenceSummary,
   ConferenceSummaryFormat,
+  ConferenceSummaryRow,
   SummaryGroup,
   createConferenceSummary,
   getConferenceProducts,
 } from '@/lib/conference-summary'
 
 const formatNumber = new Intl.NumberFormat('pt-BR')
+const formatWeight = new Intl.NumberFormat('pt-BR', {
+  minimumFractionDigits: 3,
+  maximumFractionDigits: 3,
+})
 const ALL_PRODUCTS = '__all_products__'
 
-function SummaryTable({
+interface ModalSummaryGroup {
+  name: string
+  roadWeight: number
+  railWeight: number
+  roadVehicles: Set<string>
+  railVehicles: Set<string>
+  wagonCounts: WagonCounts
+}
+
+interface ModalSummary {
+  rows: ModalSummaryGroup[]
+  roadWeight: number
+  railWeight: number
+  roadVehicles: Set<string>
+  railVehicles: Set<string>
+  wagonCounts: WagonCounts
+}
+
+type RailCompany = 'RUMO' | 'VLI' | 'MRS' | 'OUTRAS'
+
+interface WagonCounts {
+  bl: Set<string>
+  be: Set<string>
+  byRailCompany: Record<RailCompany, Set<string>>
+}
+
+function createWagonCounts(): WagonCounts {
+  return {
+    bl: new Set<string>(),
+    be: new Set<string>(),
+    byRailCompany: {
+      RUMO: new Set<string>(),
+      VLI: new Set<string>(),
+      MRS: new Set<string>(),
+      OUTRAS: new Set<string>(),
+    },
+  }
+}
+
+function getRailCompany(transporter: string): RailCompany {
+  const normalized = transporter
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+
+  if (normalized.includes('RUMO')) return 'RUMO'
+  if (normalized.includes('VLI')) return 'VLI'
+  if (normalized.includes('MRS')) return 'MRS'
+  return 'OUTRAS'
+}
+
+function createModalSummary(
+  rows: ConferenceSummaryRow[],
+  getName: (row: ConferenceSummaryRow) => string
+): ModalSummary {
+  const groups = new Map<string, ModalSummaryGroup>()
+  const totals: Omit<ModalSummary, 'rows'> = {
+    roadWeight: 0,
+    railWeight: 0,
+    roadVehicles: new Set<string>(),
+    railVehicles: new Set<string>(),
+    wagonCounts: createWagonCounts(),
+  }
+
+  for (const row of rows) {
+    const name = getName(row)
+    const group = groups.get(name) ?? {
+      name,
+      roadWeight: 0,
+      railWeight: 0,
+      roadVehicles: new Set<string>(),
+      railVehicles: new Set<string>(),
+      wagonCounts: createWagonCounts(),
+    }
+    const vehicleKey = row.weighingNumber || row.plate || `linha-${row.sourceRow}`
+    const weight = Math.max(0, row.receivedWeight)
+
+    if (row.isWagon) {
+      const railCompany = getRailCompany(row.transporter)
+      group.railWeight += weight
+      group.railVehicles.add(vehicleKey)
+      totals.railWeight += weight
+      totals.railVehicles.add(vehicleKey)
+      group.wagonCounts.byRailCompany[railCompany].add(vehicleKey)
+      totals.wagonCounts.byRailCompany[railCompany].add(vehicleKey)
+
+      if (railCompany === 'VLI') {
+        group.wagonCounts.be.add(vehicleKey)
+        totals.wagonCounts.be.add(vehicleKey)
+      } else if (railCompany === 'RUMO' || railCompany === 'MRS') {
+        group.wagonCounts.bl.add(vehicleKey)
+        totals.wagonCounts.bl.add(vehicleKey)
+      }
+    } else {
+      group.roadWeight += weight
+      group.roadVehicles.add(vehicleKey)
+      totals.roadWeight += weight
+      totals.roadVehicles.add(vehicleKey)
+    }
+
+    groups.set(name, group)
+  }
+
+  return {
+    ...totals,
+    rows: [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+  }
+}
+
+function ModalSummaryTable({
   title,
   description,
-  rows,
-  countHeading,
+  rowHeading,
   weightHeading,
+  summary,
+  showRailBreakdown = false,
 }: {
   title: string
   description: string
-  rows: SummaryGroup[]
-  countHeading?: string
-  weightHeading?: string
+  rowHeading: string
+  weightHeading: string
+  summary: ModalSummary
+  showRailBreakdown?: boolean
 }) {
-  const totalCount = rows.reduce((total, row) => total + (row.count ?? 0), 0)
-  const totalWeight = rows.reduce((total, row) => total + (row.weight ?? 0), 0)
+  const totalWeight = summary.roadWeight + summary.railWeight
+  const totalQuantity = summary.roadVehicles.size + summary.railVehicles.size
 
   return (
     <Card>
@@ -37,39 +154,116 @@ function SummaryTable({
         <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent>
-        {rows.length ? (
-          <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-zinc-50 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-                <tr>
-                  <th className="px-3 py-2 font-semibold">Produto</th>
-                  <th className="px-3 py-2 font-semibold">Agrupamento</th>
-                  {countHeading && <th className="px-3 py-2 text-right font-semibold">{countHeading}</th>}
-                  {weightHeading && <th className="px-3 py-2 text-right font-semibold">{weightHeading}</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                {rows.map((row) => (
-                  <tr key={`${row.product}-${row.name}`} className="text-zinc-700 dark:text-zinc-300">
-                    <td className="px-3 py-2">{row.product}</td>
-                    <td className="px-3 py-2">{row.name}</td>
-                    {countHeading && <td className="px-3 py-2 text-right">{formatNumber.format(row.count ?? 0)}</td>}
-                    {weightHeading && <td className="px-3 py-2 text-right">{formatNumber.format(row.weight ?? 0)}</td>}
+        <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+          <table className={`w-full ${showRailBreakdown ? 'min-w-[1360px]' : 'min-w-[760px]'} text-left text-sm`}>
+            <thead className="bg-zinc-50 text-zinc-600 dark:bg-zinc-900 dark:text-zinc-300">
+              <tr>
+                <th rowSpan={2} className="px-3 py-2 font-semibold">{rowHeading}</th>
+                <th colSpan={3} className="border-l border-zinc-200 px-3 py-2 text-center font-semibold dark:border-zinc-700">
+                  {weightHeading}
+                </th>
+                <th colSpan={3} className="border-l border-zinc-200 px-3 py-2 text-center font-semibold dark:border-zinc-700">
+                  Quantidade
+                </th>
+                {showRailBreakdown && (
+                  <>
+                    <th colSpan={2} className="border-l border-zinc-200 px-3 py-2 text-center font-semibold dark:border-zinc-700">
+                      Vagões
+                    </th>
+                    <th colSpan={4} className="border-l border-zinc-200 px-3 py-2 text-center font-semibold dark:border-zinc-700">
+                      Ferrovia
+                    </th>
+                  </>
+                )}
+              </tr>
+              <tr className="border-t border-zinc-200 dark:border-zinc-700">
+                <th className="border-l border-zinc-200 px-3 py-2 text-right font-medium dark:border-zinc-700">Rodoviário</th>
+                <th className="px-3 py-2 text-right font-medium">Ferroviário</th>
+                <th className="bg-emerald-50 px-3 py-2 text-right font-semibold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">Total</th>
+                <th className="border-l border-zinc-200 px-3 py-2 text-right font-medium dark:border-zinc-700">Rodoviário</th>
+                <th className="px-3 py-2 text-right font-medium">Ferroviário</th>
+                <th className="bg-emerald-50 px-3 py-2 text-right font-semibold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">Total</th>
+                {showRailBreakdown && (
+                  <>
+                    <th className="border-l border-zinc-200 px-3 py-2 text-right font-medium dark:border-zinc-700">BL</th>
+                    <th className="px-3 py-2 text-right font-medium">BE</th>
+                    <th className="border-l border-zinc-200 px-3 py-2 text-right font-medium dark:border-zinc-700">Rumo</th>
+                    <th className="px-3 py-2 text-right font-medium">VLI</th>
+                    <th className="px-3 py-2 text-right font-medium">MRS</th>
+                    <th className="px-3 py-2 text-right font-medium">Outras</th>
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              {summary.rows.map((row) => {
+                const rowTotalWeight = row.roadWeight + row.railWeight
+                const rowTotalQuantity = row.roadVehicles.size + row.railVehicles.size
+                return (
+                  <tr key={row.name} className="text-zinc-700 even:bg-zinc-50/70 dark:text-zinc-300 dark:even:bg-zinc-900/50">
+                    <th scope="row" className="px-3 py-2 font-medium">{row.name}</th>
+                    <td className="border-l border-zinc-100 px-3 py-2 text-right tabular-nums dark:border-zinc-800">{formatWeight.format(row.roadWeight)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatWeight.format(row.railWeight)}</td>
+                    <td className="bg-emerald-50/60 px-3 py-2 text-right font-semibold tabular-nums dark:bg-emerald-950/20">{formatWeight.format(rowTotalWeight)}</td>
+                    <td className="border-l border-zinc-100 px-3 py-2 text-right tabular-nums dark:border-zinc-800">{formatNumber.format(row.roadVehicles.size)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(row.railVehicles.size)}</td>
+                    <td className="bg-emerald-50/60 px-3 py-2 text-right font-semibold tabular-nums dark:bg-emerald-950/20">{formatNumber.format(rowTotalQuantity)}</td>
+                    {showRailBreakdown && (
+                      <>
+                        <td className="border-l border-zinc-100 px-3 py-2 text-right tabular-nums dark:border-zinc-800">{formatNumber.format(row.wagonCounts.bl.size)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(row.wagonCounts.be.size)}</td>
+                        <td className="border-l border-zinc-100 px-3 py-2 text-right tabular-nums dark:border-zinc-800">{formatNumber.format(row.wagonCounts.byRailCompany.RUMO.size)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(row.wagonCounts.byRailCompany.VLI.size)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(row.wagonCounts.byRailCompany.MRS.size)}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(row.wagonCounts.byRailCompany.OUTRAS.size)}</td>
+                      </>
+                    )}
                   </tr>
-                ))}
-                <tr className="bg-zinc-50 font-bold text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
-                  <td className="px-3 py-2" colSpan={2}>Total</td>
-                  {countHeading && <td className="px-3 py-2 text-right">{formatNumber.format(totalCount)}</td>}
-                  {weightHeading && <td className="px-3 py-2 text-right">{formatNumber.format(totalWeight)}</td>}
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="rounded-lg border border-dashed border-zinc-200 p-4 text-center text-sm text-zinc-500 dark:border-zinc-800">
-            Nenhum registro para este agrupamento.
-          </p>
-        )}
+                )
+              })}
+              <tr className="bg-zinc-100 font-semibold text-zinc-800 dark:bg-zinc-800 dark:text-zinc-100">
+                <th scope="row" className="px-3 py-2">Total por modal</th>
+                <td className="border-l border-zinc-200 px-3 py-2 text-right tabular-nums dark:border-zinc-700">{formatWeight.format(summary.roadWeight)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{formatWeight.format(summary.railWeight)}</td>
+                <td className="px-3 py-2 text-right">—</td>
+                <td className="border-l border-zinc-200 px-3 py-2 text-right tabular-nums dark:border-zinc-700">{formatNumber.format(summary.roadVehicles.size)}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(summary.railVehicles.size)}</td>
+                <td className="px-3 py-2 text-right">—</td>
+                {showRailBreakdown && (
+                  <>
+                    <td className="border-l border-zinc-200 px-3 py-2 text-right dark:border-zinc-700">—</td>
+                    <td className="px-3 py-2 text-right">—</td>
+                    <td className="border-l border-zinc-200 px-3 py-2 text-right dark:border-zinc-700">—</td>
+                    <td className="px-3 py-2 text-right">—</td>
+                    <td className="px-3 py-2 text-right">—</td>
+                    <td className="px-3 py-2 text-right">—</td>
+                  </>
+                )}
+              </tr>
+              <tr className="bg-emerald-100 font-bold text-emerald-950 dark:bg-emerald-950/60 dark:text-emerald-100">
+                <th scope="row" className="px-3 py-2">Total geral</th>
+                <td colSpan={2} className="border-l border-emerald-200 px-3 py-2 text-center text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:text-emerald-300">
+                  Soma dos modais
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{formatWeight.format(totalWeight)}</td>
+                <td colSpan={2} className="border-l border-emerald-200 px-3 py-2 text-center text-xs font-medium text-emerald-800 dark:border-emerald-900 dark:text-emerald-300">
+                  Soma dos modais
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(totalQuantity)}</td>
+                {showRailBreakdown && (
+                  <>
+                    <td className="border-l border-emerald-200 px-3 py-2 text-right tabular-nums dark:border-emerald-900">{formatNumber.format(summary.wagonCounts.bl.size)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(summary.wagonCounts.be.size)}</td>
+                    <td className="border-l border-emerald-200 px-3 py-2 text-right tabular-nums dark:border-emerald-900">{formatNumber.format(summary.wagonCounts.byRailCompany.RUMO.size)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(summary.wagonCounts.byRailCompany.VLI.size)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(summary.wagonCounts.byRailCompany.MRS.size)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber.format(summary.wagonCounts.byRailCompany.OUTRAS.size)}</td>
+                  </>
+                )}
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </CardContent>
     </Card>
   )
@@ -210,7 +404,6 @@ export function ConferenceSummaryTool({
   const [fileName, setFileName] = useState('')
   const [notice, setNotice] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  const [showWagonDetails, setShowWagonDetails] = useState(false)
   const summary = useMemo(
     () => sheetRows
       ? createConferenceSummary(
@@ -221,7 +414,14 @@ export function ConferenceSummaryTool({
       : null,
     [sheetRows, format, selectedProduct]
   )
-
+  const summaryByOwner = useMemo(
+    () => summary ? createModalSummary(summary.rows, (row) => row.goodsOwner) : null,
+    [summary]
+  )
+  const summaryByStorage = useMemo(
+    () => summary ? createModalSummary(summary.rows, (row) => row.storageLocation) : null,
+    [summary]
+  )
   const handleFile = async (file?: File) => {
     if (!file) return
 
@@ -294,9 +494,8 @@ export function ConferenceSummaryTool({
               <CardTitle>{format === 'corporate' ? 'Resumo Corporate' : 'Resumo da planilha de pesagem'}</CardTitle>
               <CardDescription className="mt-2">
                 {format === 'corporate'
-                  ? 'Usa Contrato como dono da mercadoria, Depósito como local de armazenagem e Peso Líquido como peso recebido.'
-                  : 'Usa Dono Mercadoria, Local Armazenagem e Peso Recebido da planilha de pesagem.'}
-                {' '}Filtre por produto para ver os totais de vagões, caminhões e peso positivo por local.
+                  ? 'Usa Contrato, Depósito e Peso Líquido da planilha. O resultado separa os totais por contrato, célula e modal.'
+                  : 'Usa Dono Mercadoria, Local Armazenagem e Peso Recebido da planilha. O resultado separa os totais por dono da mercadoria, local e modal.'}
               </CardDescription>
             </div>
           </div>
@@ -341,195 +540,32 @@ export function ConferenceSummaryTool({
       </Card>
 
       {summary && (
-        <>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              { label: 'Registros', value: summary.rows.length },
-              { label: 'Vagões', value: summary.wagonCount },
-              { label: 'Caminhões', value: summary.truckCount },
-              { label: 'Veículos com peso negativo', value: summary.negativeVehicleCount },
-              { label: 'Peso recebido positivo', value: formatNumber.format(summary.totalReceivedWeight) },
-            ].map((metric) => (
-              <Card key={metric.label}>
-                <CardContent className="flex items-center justify-between gap-2 p-4">
-                  <span className="text-sm text-zinc-500 dark:text-zinc-400">{metric.label}</span>
-                  <strong className="text-lg text-zinc-900 dark:text-zinc-100">{metric.value}</strong>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
+        <div className="space-y-5">
+          {summaryByOwner && summaryByStorage && (
+            <>
+              <ModalSummaryTable
+                title={format === 'corporate' ? 'Totais por contrato' : 'Totais por dono da mercadoria'}
+                description={format === 'corporate'
+                  ? 'Peso líquido e quantidade separados por modal. Vagões BL: Rumo/MRS; BE: VLI. Outras identifica transportadoras fora desse mapeamento.'
+                  : 'Peso recebido e quantidade separados por modal. Vagões BL: Rumo/MRS; BE: VLI. Outras identifica transportadoras fora desse mapeamento.'}
+                rowHeading={format === 'corporate' ? 'Contrato' : 'Dono da mercadoria'}
+                weightHeading={format === 'corporate' ? 'Peso líquido' : 'Peso recebido'}
+                summary={summaryByOwner}
+                showRailBreakdown
+              />
+              <ModalSummaryTable
+                title={format === 'corporate' ? 'Totais por célula' : 'Totais por local de armazenagem'}
+                description={format === 'corporate'
+                  ? 'Peso líquido e quantidade separados por modal. O filtro de produto define os registros; pesos negativos são desconsiderados.'
+                  : 'Peso recebido e quantidade separados por modal. O filtro de produto define os registros; pesos negativos são desconsiderados.'}
+                rowHeading={format === 'corporate' ? 'Célula' : 'Local de armazenagem'}
+                weightHeading={format === 'corporate' ? 'Peso líquido' : 'Peso recebido'}
+                summary={summaryByStorage}
+              />
+            </>
+          )}
 
-          <SummaryTable
-            title="Vagões por transportador"
-            description="Quantidade de vagões distintos, identificados pelo número de pesagem."
-            rows={summary.wagonsByTransporter}
-            countHeading="Quantidade de vagões"
-          />
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle className="text-base">Total de vagões por transportador e dono da mercadoria</CardTitle>
-                  <CardDescription className="mt-1">
-                    Soma a quantidade de vagões e o peso recebido positivo por cada combinação.
-                  </CardDescription>
-                </div>
-                <label className="flex items-center gap-2 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={showWagonDetails}
-                    onChange={(event) => setShowWagonDetails(event.target.checked)}
-                    className="h-4 w-4 rounded border-zinc-300 text-indigo-600"
-                  />
-                  Detalhar por placa
-                </label>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-zinc-50 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-                    <tr>
-                      <th className="px-3 py-2 font-semibold">Produto</th>
-                      <th className="px-3 py-2 font-semibold">Transportador</th>
-                      <th className="px-3 py-2 font-semibold">Dono Mercadoria</th>
-                      <th className="px-3 py-2 text-right font-semibold">Quantidade de Vagões</th>
-                      <th className="px-3 py-2 text-right font-semibold">Peso Recebido Positivo</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                    {summary.wagonsByTransporterOwner.map((row) => (
-                      <tr
-                        key={`${row.product}-${row.transporter}-${row.goodsOwner}`}
-                        className="text-zinc-700 dark:text-zinc-300"
-                      >
-                        <td className="px-3 py-2 whitespace-nowrap">{row.product}</td>
-                        <td className="px-3 py-2 whitespace-nowrap">{row.transporter}</td>
-                        <td className="px-3 py-2 whitespace-nowrap">{row.goodsOwner}</td>
-                        <td className="px-3 py-2 text-right font-bold whitespace-nowrap">{row.count}</td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatNumber.format(row.receivedWeight)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {showWagonDetails && (
-                <div className="mt-4">
-                  <h4 className="mb-2 text-sm font-bold text-zinc-800 dark:text-zinc-200">
-                    Detalhamento por placa
-                  </h4>
-                  {summary.wagonsDetail.length ? (
-                    <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-zinc-50 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
-                          <tr>
-                            <th className="px-3 py-2 font-semibold">Número Pesagem</th>
-                            <th className="px-3 py-2 font-semibold">Placa</th>
-                            <th className="px-3 py-2 font-semibold">Produto</th>
-                            <th className="px-3 py-2 font-semibold">Transportador</th>
-                            <th className="px-3 py-2 font-semibold">Dono Mercadoria</th>
-                            <th className="px-3 py-2 text-right font-semibold">Peso Recebido Positivo</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                          {summary.wagonsDetail.map((row) => (
-                            <tr
-                              key={`${row.weighingNumber}-${row.plate}-${row.transporter}-${row.goodsOwner}`}
-                              className="text-zinc-700 dark:text-zinc-300"
-                            >
-                              <td className="px-3 py-2 whitespace-nowrap">{row.weighingNumber || '-'}</td>
-                              <td className="px-3 py-2 whitespace-nowrap">{row.plate || '-'}</td>
-                              <td className="px-3 py-2 whitespace-nowrap">{row.product}</td>
-                              <td className="px-3 py-2 whitespace-nowrap">{row.transporter}</td>
-                              <td className="px-3 py-2 whitespace-nowrap">{row.goodsOwner}</td>
-                              <td className="px-3 py-2 text-right whitespace-nowrap">
-                                {formatNumber.format(row.receivedWeight)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <p className="rounded-lg border border-dashed border-zinc-200 p-4 text-center text-sm text-zinc-500 dark:border-zinc-800">
-                      Nenhum vagão encontrado na planilha.
-                    </p>
-                  )}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-          <SummaryTable
-            title="Peso recebido de vagões por dono da mercadoria"
-            description="Soma do Peso Recebido dos vagões; valores negativos são desconsiderados."
-            rows={summary.wagonWeightByOwner}
-            weightHeading="Peso recebido"
-          />
-          <SummaryTable
-            title="Caminhões por dono da mercadoria"
-            description="Quantidade de caminhões distintos e peso recebido positivo."
-            rows={summary.trucksByOwner}
-            countHeading="Quantidade de caminhões"
-            weightHeading="Peso recebido"
-          />
-          <SummaryTable
-            title="Peso recebido por local de armazenagem"
-            description="Soma do Peso Recebido de todos os veículos; valores negativos são desconsiderados."
-            rows={summary.weightByStorage}
-            weightHeading="Peso recebido"
-          />
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Veículos com peso recebido negativo</CardTitle>
-              <CardDescription>
-                Lista separada dos registros com Peso Recebido negativo. Estes veículos não entram nas somas positivas.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {summary.negativeRows.length ? (
-                <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300">
-                      <tr>
-                        <th className="px-3 py-2 font-semibold">Número Pesagem</th>
-                        <th className="px-3 py-2 font-semibold">Placa</th>
-                        <th className="px-3 py-2 font-semibold">Tipo</th>
-                        <th className="px-3 py-2 font-semibold">Transportador</th>
-                        <th className="px-3 py-2 font-semibold">Dono Mercadoria</th>
-                        <th className="px-3 py-2 font-semibold">Local Armazenagem</th>
-                        <th className="px-3 py-2 font-semibold">Produto</th>
-                        <th className="px-3 py-2 text-right font-semibold">Peso Recebido</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                      {summary.negativeRows.map((row) => (
-                        <tr key={`negative-${row.sourceRow}`} className="text-zinc-700 dark:text-zinc-300">
-                          <td className="px-3 py-2 whitespace-nowrap">{row.weighingNumber || '-'}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">{row.plate || '-'}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">{row.vehicleType}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">{row.transporter}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">{row.goodsOwner}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">{row.storageLocation}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">{row.product}</td>
-                          <td className="px-3 py-2 text-right font-bold text-red-700 dark:text-red-300 whitespace-nowrap">
-                            {formatNumber.format(row.receivedWeight)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="rounded-lg border border-dashed border-zinc-200 p-4 text-center text-sm text-zinc-500 dark:border-zinc-800">
-                  Nenhum veículo com Peso Recebido negativo.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        </>
+        </div>
       )}
     </div>
   )

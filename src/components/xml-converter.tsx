@@ -3,6 +3,7 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Dialog,
@@ -246,10 +247,18 @@ export function XMLConverter() {
 
   const [files, setFiles] = useState<ProcessedFile[]>([])
   const [otherZipFiles, setOtherZipFiles] = useState<{ path: string; content: Blob }[]>([])
+  const [pendingCompositionUpload, setPendingCompositionUpload] = useState<{
+    files: File[]
+    typeFilter: 'all' | 'xml' | 'pdf'
+  } | null>(null)
+  const [compositionName, setCompositionName] = useState('')
+  const [activeCompositionName, setActiveCompositionName] = useState('')
+  const [isCompositionDialogOpen, setIsCompositionDialogOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
   const [activeTab, setActiveTab] = useState<string>('dashboard')
   const [isConferenceWorkspaceOpen, setIsConferenceWorkspaceOpen] = useState(true)
+  const [isOpeningConferenceWorkspace, setIsOpeningConferenceWorkspace] = useState(false)
   const [converterMode, setConverterMode] = useState<ConverterMode>(getInitialConverterMode)
   const [activeModule, setActiveModule] = useState<'rumo' | 'vli' | 'mrs'>('rumo')
   const [mrsGuidedStep, setMrsGuidedStep] = useState<1 | 2 | 3>(1)
@@ -674,6 +683,7 @@ export function XMLConverter() {
     if (clearResults) {
       setFiles([])
       setOtherZipFiles([])
+      setActiveCompositionName('')
       resetActiveConferenceSnapshotId()
       deleteLiveConferenceDashboard().catch(() => {})
       clearConferenceDashboardHistory().catch(() => {})
@@ -753,7 +763,11 @@ export function XMLConverter() {
     return { files: results, otherFiles }
   }
 
-  const processFiles = useCallback(async (selectedFiles: FileList | File[], overrideFileType?: 'all' | 'xml' | 'pdf') => {
+  const processFiles = useCallback(async (
+    selectedFiles: FileList | File[],
+    overrideFileType: 'all' | 'xml' | 'pdf',
+    compositionName: string
+  ) => {
     // Registra nova sessão de processamento e cancela qualquer anterior
     const currentSession = ++activeProcessSessionRef.current
     isCancelledRef.current = false
@@ -902,8 +916,8 @@ export function XMLConverter() {
 
       logRealtimeActivity(
         'upload_nfe',
-        `Carregou ${results.length} nota(s) fiscal(is)`,
-        `Processou ${results.length} arquivo(s) (${validNotes.length} válido(s), total de R$ ${totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}). ${totalDiv > 0 ? `Detectadas ${totalDiv} divergência(s) Chave x CNPJ.` : 'Nenhuma divergência.'}`,
+        `Composição ${compositionName}: ${results.length} ${results.length === 1 ? 'nota processada' : 'notas processadas'}`,
+        `Composição: ${compositionName}. Processou ${results.length} arquivo(s) (${validNotes.length} válido(s), total de R$ ${totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}). ${totalDiv > 0 ? `Detectadas ${totalDiv} divergência(s) Chave x CNPJ.` : 'Nenhuma divergência.'}`,
         {
           filesCount: results.length,
           totalValor: totalVal,
@@ -953,10 +967,34 @@ export function XMLConverter() {
     }
   }, [checkAndSpeakDivergencesXML, processFileType, user])
 
+  const requestCompositionName = useCallback((
+    filesToProcess: FileList | File[],
+    typeFilter: 'all' | 'xml' | 'pdf' = processFileType
+  ) => {
+    const selectedFiles = Array.from(filesToProcess)
+    if (selectedFiles.length === 0) return
+
+    setPendingCompositionUpload({ files: selectedFiles, typeFilter })
+    setCompositionName('')
+    setIsCompositionDialogOpen(true)
+  }, [processFileType])
+
+  const handleCompositionSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const name = compositionName.trim()
+    if (!pendingCompositionUpload || !name) return
+
+    const { files: selectedFiles, typeFilter } = pendingCompositionUpload
+    setActiveCompositionName(name)
+    setIsCompositionDialogOpen(false)
+    setPendingCompositionUpload(null)
+    void processFiles(selectedFiles, typeFilter, name)
+  }
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files
     if (selectedFiles && selectedFiles.length > 0) {
-      processFiles(selectedFiles, processFileType)
+      requestCompositionName(selectedFiles, processFileType)
     }
     // Limpar o valor do input imediatamente para permitir selecionar novamente os mesmos arquivos
     e.target.value = ''
@@ -969,11 +1007,11 @@ export function XMLConverter() {
       if (e.dataTransfer) {
         const extractedFiles = await getAllFilesFromDataTransfer(e.dataTransfer, processFileType)
         if (extractedFiles.length > 0) {
-          processFiles(extractedFiles, processFileType)
+          requestCompositionName(extractedFiles, processFileType)
         }
       }
     },
-    [processFiles, processFileType]
+    [requestCompositionName, processFileType]
   )
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -1677,6 +1715,58 @@ export function XMLConverter() {
 
   return (
     <div className='min-h-screen bg-background p-3 sm:p-4 lg:p-6'>
+      <Dialog
+        open={isCompositionDialogOpen}
+        onOpenChange={(open) => {
+          setIsCompositionDialogOpen(open)
+          if (!open) setPendingCompositionUpload(null)
+        }}
+      >
+        <DialogContent>
+          <form onSubmit={handleCompositionSubmit} className="space-y-5">
+            <DialogHeader>
+              <DialogTitle>Nome da composição</DialogTitle>
+              <DialogDescription>
+                Informe a composição deste lote. O nome e a quantidade de notas processadas aparecerão na linha do tempo do Monitor Realtime.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <label htmlFor="composition-name" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Composição
+              </label>
+              <Input
+                id="composition-name"
+                value={compositionName}
+                onChange={(event) => setCompositionName(event.target.value)}
+                placeholder="Ex.: Trem Expresso 123"
+                maxLength={60}
+                autoFocus
+                required
+              />
+              {pendingCompositionUpload && (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {pendingCompositionUpload.files.length} arquivo(s) selecionado(s) para processamento.
+                </p>
+              )}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setIsCompositionDialogOpen(false)
+                  setPendingCompositionUpload(null)
+                }}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={!compositionName.trim()}>
+                Processar notas
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <div className='mx-auto w-full max-w-none transition-all'>
         {/* Header Principal com Perfil do Operador Firebase */}
         <div className='mb-6 flex flex-col sm:flex-row items-center justify-between gap-4 pb-4 border-b border-zinc-200/80 dark:border-zinc-800'>
@@ -1697,12 +1787,24 @@ export function XMLConverter() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setIsConferenceWorkspaceOpen(true)}
+                disabled={isOpeningConferenceWorkspace}
+                aria-busy={isOpeningConferenceWorkspace}
+                onClick={() => {
+                  setIsOpeningConferenceWorkspace(true)
+                  window.setTimeout(() => {
+                    setIsConferenceWorkspaceOpen(true)
+                    setIsOpeningConferenceWorkspace(false)
+                  }, 120)
+                }}
                 className="module-attention gap-1.5 border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-100"
-                title="Reabrir módulos de conferência"
+                title={isOpeningConferenceWorkspace ? "Abrindo módulos de conferência" : "Reabrir módulos de conferência"}
               >
-                <Eye className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Ver módulos</span>
+                {isOpeningConferenceWorkspace
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <Eye className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">
+                  {isOpeningConferenceWorkspace ? "Abrindo módulos..." : "Ver módulos"}
+                </span>
               </Button>
             )}
             <button
@@ -2586,12 +2688,13 @@ export function XMLConverter() {
             </TabsContent>
 
             <TabsContent value='dashboard'>
-              <Dashboard files={files} />
+              <Dashboard files={files} compositionName={activeCompositionName} />
             </TabsContent>
 
             <TabsContent value='chave-destinatario'>
               <ChaveDestinatarioDashboard
                 files={files}
+                compositionName={activeCompositionName}
               />
             </TabsContent>
 
