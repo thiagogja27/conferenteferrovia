@@ -14,7 +14,8 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { parseNFE, verifyChaveCNPJ, extractCfopFromNote, type NFEData } from '@/lib/nfe-parser'
-import { parsePdfClientSide } from '@/lib/client-pdf-parser'
+import { extractPdfTextWithPdfJs, parsePdfClientSide } from '@/lib/client-pdf-parser'
+import { getDclTransbordoInfo } from '@/lib/dcl-transbordo-parser'
 import { normalizeNfeRecipient, prioritizeSavedRecipient } from '@/lib/pdf-recipient-resolution'
 import { deduplicateNfesByAccessKey } from '@/lib/nfe-deduplication'
 import { generatePDF } from '@/lib/pdf-generator'
@@ -121,6 +122,8 @@ type ConverterMode =
   | 'conference-tools'
   | 'documentation'
   | 'realtime-monitor'
+
+type Ferrovia = 'RUMO' | 'VLI' | 'MRS'
 
 function getInitialConverterMode(): ConverterMode {
   const requestedMode = new URLSearchParams(window.location.search).get('module')
@@ -252,11 +255,15 @@ export function XMLConverter() {
     typeFilter: 'all' | 'xml' | 'pdf'
   } | null>(null)
   const [compositionName, setCompositionName] = useState('')
+  const [selectedRailway, setSelectedRailway] = useState<Ferrovia | ''>('')
   const [activeCompositionName, setActiveCompositionName] = useState('')
   const [isCompositionDialogOpen, setIsCompositionDialogOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
   const [activeTab, setActiveTab] = useState<string>('dashboard')
+  const [visitedConferenceTabs, setVisitedConferenceTabs] = useState<Set<string>>(
+    () => new Set(['dashboard'])
+  )
   const [isConferenceWorkspaceOpen, setIsConferenceWorkspaceOpen] = useState(true)
   const [isOpeningConferenceWorkspace, setIsOpeningConferenceWorkspace] = useState(false)
   const [converterMode, setConverterMode] = useState<ConverterMode>(getInitialConverterMode)
@@ -277,7 +284,17 @@ export function XMLConverter() {
   const [isExportingExcelWithAI, setIsExportingExcelWithAI] = useState(false)
   const [isExportingCCT, setIsExportingCCT] = useState(false)
 
+  const handleConferenceTabChange = (tab: string) => {
+    setActiveTab(tab)
+    setVisitedConferenceTabs((visitedTabs) => {
+      if (visitedTabs.has(tab)) return visitedTabs
+      return new Set(visitedTabs).add(tab)
+    })
+  }
+
   const chaveDivergencesCount = useMemo(() => {
+    if (isProcessing) return 0
+
     return files.filter((f) => {
       const n = f.nfeData
       const chave = (n?.chaveAcesso || f.parsedData?.chave || '').replace(/\D/g, '')
@@ -288,7 +305,7 @@ export function XMLConverter() {
       if (!chave || chave.length !== 44 || !dest) return false
       return verifyChaveCNPJ(chave, emit, dest).confrontoChaveXDest === 'DIVERGENTES'
     }).length
-  }, [files])
+  }, [files, isProcessing])
 
   // Proteção de rota interna para o Monitor Realtime (exclusivo para supervisores)
   useEffect(() => {
@@ -496,8 +513,37 @@ export function XMLConverter() {
   const convertPDFToXMLAndParse = async (
     fileName: string,
     originalPath: string,
-    fileOrBlob: File | Blob
+    fileOrBlob: File | Blob,
+    railway: Ferrovia
   ): Promise<ProcessedFile[]> => {
+    const dclTransbordoPromise = railway === 'RUMO'
+      ? fileOrBlob.arrayBuffer()
+          .then(extractPdfTextWithPdfJs)
+          .then(({ text }) => getDclTransbordoInfo(text))
+          .catch((err) => {
+            console.warn(`Não foi possível extrair o DCL de ${fileName}:`, err)
+            return null
+          })
+      : null
+    const applyDclTransbordo = async (processedFiles: ProcessedFile[]) => {
+      if (!dclTransbordoPromise) return processedFiles
+      const dclInfo = await dclTransbordoPromise
+      if (!dclInfo?.hasDcl) return processedFiles
+
+      return processedFiles.map((processedFile) => processedFile.nfeData
+        ? {
+            ...processedFile,
+            nfeData: {
+              ...processedFile.nfeData,
+              transbordo: dclInfo.transbordo,
+              transbordoCnpj: dclInfo.transbordoCnpj,
+              transbordoFromDcl: true,
+            },
+          }
+        : processedFile
+      )
+    }
+
     let apiSuccess = false
     let data: any = null
 
@@ -534,7 +580,7 @@ export function XMLConverter() {
 
     if (apiSuccess && data) {
       if (data.items && Array.isArray(data.items) && data.items.length > 0) {
-        return Promise.all(data.items.map(async (it: any) => {
+        const processedFiles = await Promise.all(data.items.map(async (it: any) => {
           const resolved = await prioritizeSavedRecipient({
             xml: it.xml,
             parsedData: it.parsedData || data.parsedData,
@@ -552,12 +598,13 @@ export function XMLConverter() {
             rawSnippet: resolved.parsedData?.rawSnippet || '',
           }
         }))
+        return applyDclTransbordo(processedFiles)
       }
 
       if (data.xml) {
         const resolved = await prioritizeSavedRecipient({ xml: data.xml, parsedData: data.parsedData })
         const nfeData = resolved.xml ? normalizeNfeRecipient(parseNFE(resolved.xml)) : null
-        return [{
+        return applyDclTransbordo([{
           fileName,
           originalPath,
           xmlContent: resolved.xml,
@@ -567,7 +614,7 @@ export function XMLConverter() {
           isPdf: true,
           parsedData: resolved.parsedData,
           rawSnippet: resolved.parsedData?.rawSnippet || '',
-        }]
+        }])
       }
     }
 
@@ -577,7 +624,7 @@ export function XMLConverter() {
       const clientResult = await parsePdfClientSide(fileToParse, fileName)
 
       if (clientResult.items && clientResult.items.length > 0) {
-        return Promise.all(clientResult.items.map(async (it: any) => {
+        const processedFiles = await Promise.all(clientResult.items.map(async (it: any) => {
           const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
           return {
             fileName: it.fileName || fileName,
@@ -595,13 +642,14 @@ export function XMLConverter() {
             rawSnippet: resolved.parsedData?.rawSnippet || '',
           }
         }))
+        return applyDclTransbordo(processedFiles)
       }
 
       const resolved = await prioritizeSavedRecipient({
         xml: clientResult.xml,
         parsedData: clientResult.parsedData,
       })
-      return [{
+      return applyDclTransbordo([{
         fileName,
         originalPath,
         xmlContent: resolved.xml || '',
@@ -615,9 +663,9 @@ export function XMLConverter() {
         isPdf: true,
         parsedData: resolved.parsedData,
         rawSnippet: resolved.parsedData?.rawSnippet || '',
-      }]
+      }])
     } catch (clientErr: any) {
-      return [{
+      return applyDclTransbordo([{
         fileName,
         originalPath,
         xmlContent: '',
@@ -625,7 +673,7 @@ export function XMLConverter() {
         error: clientErr.message || 'Erro ao processar PDF.',
         fileType: 'pdf' as const,
         isPdf: true,
-      }]
+      }])
     }
   }
 
@@ -694,7 +742,8 @@ export function XMLConverter() {
   const processZipFile = async (
     zipFile: File,
     typeFilter: 'all' | 'xml' | 'pdf' = processFileType,
-    sessionId?: number
+    sessionId: number | undefined,
+    railway: Ferrovia
   ): Promise<ZipFileData> => {
     const isAborted = () =>
       isCancelledRef.current || (sessionId !== undefined && activeProcessSessionRef.current !== sessionId)
@@ -748,7 +797,7 @@ export function XMLConverter() {
           }
           const item = pdfQueue.shift()
           if (!item) break
-          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.pdfBlob)
+          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.pdfBlob, railway)
           if (isAborted()) break
           results.push(...pdfResults)
         }
@@ -766,7 +815,8 @@ export function XMLConverter() {
   const processFiles = useCallback(async (
     selectedFiles: FileList | File[],
     overrideFileType: 'all' | 'xml' | 'pdf',
-    compositionName: string
+    compositionName: string,
+    railway: Ferrovia
   ) => {
     // Registra nova sessão de processamento e cancela qualquer anterior
     const currentSession = ++activeProcessSessionRef.current
@@ -775,6 +825,7 @@ export function XMLConverter() {
 
     const typeFilter = overrideFileType || processFileType
     resetActiveConferenceSnapshotId()
+    setVisitedConferenceTabs(new Set([activeTab]))
     setIsProcessing(true)
     setFiles([])
     setOtherZipFiles([])
@@ -796,7 +847,7 @@ export function XMLConverter() {
 
       if (fileName.endsWith('.zip')) {
         try {
-          const zipData = await processZipFile(file, typeFilter, currentSession)
+          const zipData = await processZipFile(file, typeFilter, currentSession, railway)
           if (isAborted()) return
           directResults.push(...zipData.files)
           allOtherFiles.push(...zipData.otherFiles)
@@ -875,7 +926,7 @@ export function XMLConverter() {
           }
           const item = pdfQueue.shift()
           if (!item) break
-          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.contentOrBlob as File | Blob)
+          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.contentOrBlob as File | Blob, railway)
           if (isAborted()) break
           results = deduplicateNfesByAccessKey([...results, ...pdfResults])
           setFiles([...results])
@@ -965,7 +1016,7 @@ export function XMLConverter() {
         console.warn('Erro ao transmitir snapshot do dashboard para realtime:', err)
       }
     }
-  }, [checkAndSpeakDivergencesXML, processFileType, user])
+  }, [activeTab, checkAndSpeakDivergencesXML, processFileType, user])
 
   const requestCompositionName = useCallback((
     filesToProcess: FileList | File[],
@@ -976,19 +1027,20 @@ export function XMLConverter() {
 
     setPendingCompositionUpload({ files: selectedFiles, typeFilter })
     setCompositionName('')
+    setSelectedRailway('')
     setIsCompositionDialogOpen(true)
   }, [processFileType])
 
   const handleCompositionSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const name = compositionName.trim()
-    if (!pendingCompositionUpload || !name) return
+    if (!pendingCompositionUpload || !name || !selectedRailway) return
 
     const { files: selectedFiles, typeFilter } = pendingCompositionUpload
     setActiveCompositionName(name)
     setIsCompositionDialogOpen(false)
     setPendingCompositionUpload(null)
-    void processFiles(selectedFiles, typeFilter, name)
+    void processFiles(selectedFiles, typeFilter, name, selectedRailway)
   }
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1664,18 +1716,22 @@ export function XMLConverter() {
     })
   }
 
-  const successCount = files.filter((f) => f.nfeData !== null).length
-  const errorCount = files.filter((f) => f.error !== null).length
+  const successCount = useMemo(() => files.filter((f) => f.nfeData !== null).length, [files])
+  const errorCount = useMemo(() => files.filter((f) => f.error !== null).length, [files])
 
-  const divergentCount = files.filter((f) => {
-    if (!f.nfeData) return false
-    const v = f.nfeData.verificacaoCNPJ || verifyChaveCNPJ(
-      f.nfeData.chaveAcesso,
-      f.nfeData.emitente.cnpj,
-      f.nfeData.destinatario.cpfCnpj
-    )
-    return v.confrontoChaveXDest === 'DIVERGENTES'
-  }).length
+  const divergentCount = useMemo(() => {
+    if (isProcessing) return 0
+
+    return files.filter((f) => {
+      if (!f.nfeData) return false
+      const v = f.nfeData.verificacaoCNPJ || verifyChaveCNPJ(
+        f.nfeData.chaveAcesso,
+        f.nfeData.emitente.cnpj,
+        f.nfeData.destinatario.cpfCnpj
+      )
+      return v.confrontoChaveXDest === 'DIVERGENTES'
+    }).length
+  }, [files, isProcessing])
   const isSummaryModule = [
     'conversor-resumo-rumo',
     'conversor-resumo-vli',
@@ -1727,7 +1783,7 @@ export function XMLConverter() {
             <DialogHeader>
               <DialogTitle>Nome da composição</DialogTitle>
               <DialogDescription>
-                Informe a composição deste lote. O nome e a quantidade de notas processadas aparecerão na linha do tempo do Monitor Realtime.
+                Informe a composição e selecione a ferrovia deste lote. O nome e a quantidade de notas processadas aparecerão na linha do tempo do Monitor Realtime.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-2">
@@ -1749,6 +1805,26 @@ export function XMLConverter() {
                 </p>
               )}
             </div>
+            <div className="space-y-2">
+              <label htmlFor="composition-railway" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Ferrovia
+              </label>
+              <select
+                id="composition-railway"
+                value={selectedRailway}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setSelectedRailway(value === 'RUMO' || value === 'VLI' || value === 'MRS' ? value : '')
+                }}
+                required
+                className="flex h-10 w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="">Selecione a ferrovia</option>
+                <option value="RUMO">RUMO</option>
+                <option value="VLI">VLI</option>
+                <option value="MRS">MRS</option>
+              </select>
+            </div>
             <DialogFooter className="gap-2">
               <Button
                 type="button"
@@ -1760,7 +1836,7 @@ export function XMLConverter() {
               >
                 Cancelar
               </Button>
-              <Button type="submit" disabled={!compositionName.trim()}>
+              <Button type="submit" disabled={!compositionName.trim() || !selectedRailway}>
                 Processar notas
               </Button>
             </DialogFooter>
@@ -1782,7 +1858,7 @@ export function XMLConverter() {
           </div>
 
           <div className='flex items-center gap-2'>
-            {files.length > 0 && !isConferenceWorkspaceOpen && (
+            {files.length > 0 && !isProcessing && !isConferenceWorkspaceOpen && (
               <Button
                 type="button"
                 variant="outline"
@@ -2139,7 +2215,7 @@ export function XMLConverter() {
         )}
 
         <div className={converterMode === 'mrs-guided' && mrsGuidedStep > 1 ? 'hidden' : 'block'}>
-          <div className={`grid items-start gap-6 ${isSummaryModule ? 'xl:grid-cols-2' : 'grid-cols-1'}`}>
+          <div className={`grid items-start gap-6 ${isSummaryModule ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'}`}>
             <div className="min-w-0">
           {/* Upload Area */}
           <Card className='mb-6 shadow-xs border-zinc-200 dark:border-zinc-800'>
@@ -2475,21 +2551,62 @@ export function XMLConverter() {
         </Card>
             </div>
 
-            <div className={isSummaryModule ? 'min-w-0 space-y-4' : 'hidden'}>
-              <div className={converterMode === 'conversor-resumo-rumo' ? 'block' : 'hidden'}>
-                <RumoConverterTab loadedFiles={files} />
+            <div className={isSummaryModule ? 'contents' : 'hidden'}>
+              <div className={converterMode === 'conversor-resumo-rumo' ? 'contents' : 'hidden'}>
+                <RumoConverterTab loadedFiles={files} splitLayout />
               </div>
-              <div className={converterMode === 'conversor-resumo-vli' ? 'block' : 'hidden'}>
-                <VliConverterTab loadedFiles={files} />
+              <div className={converterMode === 'conversor-resumo-vli' ? 'contents' : 'hidden'}>
+                <VliConverterTab loadedFiles={files} splitLayout />
               </div>
-              <div className={converterMode === 'conversor-resumo-mrs' ? 'block' : 'hidden'}>
-                <MrsConverterTab loadedFiles={files} />
+              <div className={converterMode === 'conversor-resumo-mrs' ? 'contents' : 'hidden'}>
+                <MrsConverterTab loadedFiles={files} splitLayout />
               </div>
             </div>
           </div>
 
+        {isProcessing && files.length > 0 && (
+          <div
+            aria-live="polite"
+            className="mb-6 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 dark:border-indigo-900 dark:bg-indigo-950/20"
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-indigo-900 dark:text-indigo-200">
+                  Notas processadas
+                </h2>
+                <p className="text-xs text-indigo-700 dark:text-indigo-300">
+                  {successCount} concluída(s), {errorCount} com erro. O processamento continua.
+                </p>
+              </div>
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <ul className="space-y-1.5">
+              {files.slice(-8).map((file, index) => (
+                <li
+                  key={`${file.originalPath}-${file.fileName}-${index}`}
+                  className="flex items-center justify-between gap-3 rounded-lg bg-white/80 px-3 py-2 text-xs dark:bg-zinc-900/80"
+                >
+                  <span className="min-w-0 truncate text-zinc-700 dark:text-zinc-300">
+                    {file.fileName}
+                  </span>
+                  <span className={file.nfeData
+                    ? 'shrink-0 font-semibold text-emerald-700 dark:text-emerald-400'
+                    : 'shrink-0 font-semibold text-rose-700 dark:text-rose-400'}>
+                    {file.nfeData ? 'Concluída' : 'Erro'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {files.length > 8 && (
+              <p className="mt-2 text-right text-[11px] text-indigo-700 dark:text-indigo-300">
+                Exibindo as 8 mais recentes de {files.length} notas.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Painel de Indicadores Gerais (KPIs) quando há arquivos carregados */}
-        {files.length > 0 && (
+        {files.length > 0 && !isProcessing && (
           <div className="grid grid-cols-2 gap-3 mb-6">
             <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
               <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
@@ -2531,7 +2648,7 @@ export function XMLConverter() {
         )}
 
         {/* Results Area with Lateral Vertical Navigation */}
-        {files.length > 0 && (
+        {files.length > 0 && !isProcessing && (
           <Dialog open={isConferenceWorkspaceOpen} onOpenChange={setIsConferenceWorkspaceOpen}>
             <DialogContent className="w-[calc(100vw-2rem)] max-w-[1600px] h-[calc(100vh-2rem)] max-h-[95vh] flex flex-col overflow-hidden p-4 sm:p-6">
               <DialogHeader className="shrink-0 border-b border-zinc-200 pb-3 pr-8 text-left dark:border-zinc-800">
@@ -2554,7 +2671,7 @@ export function XMLConverter() {
                   </Button>
                 </div>
               </DialogHeader>
-              <Tabs value={activeTab} onValueChange={setActiveTab} className='min-h-0 w-full flex-1 overflow-y-auto'>
+              <Tabs value={activeTab} onValueChange={handleConferenceTabChange} className='min-h-0 w-full flex-1 overflow-y-auto'>
             <div className="flex flex-col lg:flex-row items-start gap-6 w-full">
               {/* Menu Lateral com opç��es empilhadas verticalmente */}
               <aside className="w-full lg:w-64 xl:w-72 shrink-0 lg:sticky lg:top-4 z-10">
@@ -2674,39 +2791,49 @@ export function XMLConverter() {
 
               {/* Área Principal de Conteúdo das Abas */}
               <div className="flex-1 min-w-0 w-full space-y-4">
-            <TabsContent value='reconciliation'>
-              <ExcelReconciliationTab
-                files={files}
-                speakText={speakText}
-                externalAuditMap={aiAuditMap}
-                onUpdateAuditMap={setAiAuditMap}
-              />
-            </TabsContent>
+            {visitedConferenceTabs.has('reconciliation') && (
+              <TabsContent value='reconciliation'>
+                <ExcelReconciliationTab
+                  files={files}
+                  speakText={speakText}
+                  externalAuditMap={aiAuditMap}
+                  onUpdateAuditMap={setAiAuditMap}
+                />
+              </TabsContent>
+            )}
 
-            <TabsContent value='tools'>
-              <ConferenceToolsTab />
-            </TabsContent>
+            {visitedConferenceTabs.has('tools') && (
+              <TabsContent value='tools'>
+                <ConferenceToolsTab />
+              </TabsContent>
+            )}
 
-            <TabsContent value='dashboard'>
-              <Dashboard files={files} compositionName={activeCompositionName} />
-            </TabsContent>
+            {visitedConferenceTabs.has('dashboard') && (
+              <TabsContent value='dashboard'>
+                <Dashboard files={files} compositionName={activeCompositionName} />
+              </TabsContent>
+            )}
 
-            <TabsContent value='chave-destinatario'>
-              <ChaveDestinatarioDashboard
-                files={files}
-                compositionName={activeCompositionName}
-              />
-            </TabsContent>
+            {visitedConferenceTabs.has('chave-destinatario') && (
+              <TabsContent value='chave-destinatario'>
+                <ChaveDestinatarioDashboard
+                  files={files}
+                  compositionName={activeCompositionName}
+                />
+              </TabsContent>
+            )}
 
-            <TabsContent value='search'>
-              <SearchPanel 
-                files={files} 
-              />
-            </TabsContent>
-            
-            <TabsContent value='map'>
-              <MapPanel files={files} />
-            </TabsContent>
+            {visitedConferenceTabs.has('search') && (
+              <TabsContent value='search'>
+                <SearchPanel files={files} />
+              </TabsContent>
+            )}
+
+            {visitedConferenceTabs.has('map') && (
+              <TabsContent value='map'>
+                <MapPanel files={files} />
+              </TabsContent>
+            )}
 
               </div>
               </div>

@@ -35,6 +35,7 @@ export interface NFEData {
   terminalEntrega: string
   transbordo: string
   transbordoCnpj?: string
+  transbordoFromDcl?: boolean
   retirada: string
   tipoProduto: "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO"
   // Emitente

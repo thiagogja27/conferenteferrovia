@@ -3,6 +3,7 @@ import JSZip from 'jszip'
 import { extractCfopFromNote, extractMercadoria, parseNFE } from '@/lib/nfe-parser'
 import { extractPdfTextWithPdfJs, parsePdfClientSide } from '@/lib/client-pdf-parser'
 import { parseMultiDanfePdf } from '@/lib/pdf-text-parser'
+import { getDclTransbordoInfo } from '@/lib/dcl-transbordo-parser'
 import type { RumoExtractionResult } from '@/lib/rumo-pdf-parser'
 import {
   formatCnpj,
@@ -11,7 +12,6 @@ import {
 } from '@/lib/vli-excel-parser'
 import {
   resolveDestinatarioCadastro,
-  resolveCustomTransbordoByCnpjInText,
   resolveTransbordoForDigitacaoNote,
   refreshCustomTransbordosFromFirebase,
   type TransbordoDigitacaoMatch,
@@ -302,22 +302,6 @@ function getTransbordoNoteInfo(
   return {
     transbordo: cadastro?.nome || '',
     transbordoCnpj: cadastro?.cnpj || '',
-  }
-}
-
-function getDclTransbordoInfo(pdfText: string): { transbordo: string; transbordoCnpj: string } {
-  const dclStart = pdfText.search(/\bDCL\b/i)
-  if (dclStart < 0) return { transbordo: '', transbordoCnpj: '' }
-
-  const dclText = pdfText.slice(dclStart)
-  const expedidorMatch = dclText.match(
-    /\bExpedidor\s*:\s*([\s\S]*?)(?=\bRecebedor\s*:|\bDados de Carregamento\b|\bDocumentos Origin[aá]rios\b)/i
-  )
-  const cadastro = resolveCustomTransbordoByCnpjInText(expedidorMatch?.[1] || '')
-
-  return {
-    transbordo: cadastro?.nome || '',
-    transbordoCnpj: cadastro?.cnpj ? formatCnpj(cadastro.cnpj) : '',
   }
 }
 

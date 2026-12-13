@@ -16,6 +16,7 @@ import {
   ArrowRight,
   Info,
   Scale,
+  Trash2,
 } from 'lucide-react'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -35,9 +36,80 @@ import { mapVliToDigitacaoRows } from '@/lib/planilha-digitacao-export'
 interface VliConverterTabProps {
   onNotify?: (message: string, type?: 'success' | 'warning' | 'error') => void
   loadedFiles?: any[]
+  splitLayout?: boolean
 }
 
-export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, loadedFiles = [] }) => {
+const VliDesmembreTableRow = React.memo(({
+  row,
+  rowBg,
+  isDesmembre,
+  showRecipient,
+}: {
+  row: VliRowData
+  rowBg: string
+  isDesmembre: boolean
+  showRecipient: boolean
+}) => {
+  const [isCompleted, setIsCompleted] = React.useState(false)
+
+  React.useEffect(() => {
+    setIsCompleted(false)
+  }, [row])
+
+  return (
+    <tr className={`${isCompleted ? 'bg-emerald-50/80 dark:bg-emerald-950/30' : rowBg} transition-colors`}>
+      <td className="px-3 py-2.5 text-center whitespace-nowrap">
+        <button
+          type="button"
+          aria-label={`${isCompleted ? 'Desmarcar' : 'Marcar'} vagão ${row.vagao} como conferido`}
+          aria-pressed={isCompleted}
+          onClick={() => setIsCompleted((current) => !current)}
+          className="cursor-pointer text-sky-600 dark:text-sky-400 hover:opacity-80"
+        >
+          {isCompleted ? (
+            <CheckSquare className="h-4 w-4 text-emerald-600" />
+          ) : (
+            <Square className="h-4 w-4 text-zinc-400" />
+          )}
+        </button>
+      </td>
+      <td className="px-4 py-2.5 whitespace-nowrap font-bold text-zinc-900 dark:text-zinc-100">
+        <div className="flex items-center gap-1.5">
+          <span>{row.vagao}</span>
+          {isDesmembre && (
+            <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-sans font-semibold">
+              Desmembre
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.os || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.tara || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.pesoLiquido || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.pesoBruto || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-zinc-800 dark:text-zinc-200">{row.nfe || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-600 dark:text-zinc-400">{row.dataNfe || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.pesoNf || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-sky-700 dark:text-sky-300">{row.rateio || '-'}</td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.valorNf || '-'}</td>
+      <td className="px-4 py-2.5 whitespace-nowrap text-[11px] text-zinc-500 dark:text-zinc-400 max-w-[280px] truncate" title={row.chaveNf}>
+        {row.chaveNf || '-'}
+      </td>
+      <td className="px-4 py-2.5 whitespace-nowrap font-bold text-amber-900 dark:text-amber-200 bg-amber-50/50 dark:bg-amber-950/20">
+        <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100">
+          {row.cnpjDestFormatted || row.cnpjDest || '-'}
+        </span>
+      </td>
+      {showRecipient && (
+        <td className="px-4 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
+          {row.destinatario || '-'}
+        </td>
+      )}
+    </tr>
+  )
+})
+
+export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, loadedFiles = [], splitLayout = false }) => {
   // Estados de Upload e Processamento
   const [isProcessing, setIsProcessing] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -54,7 +126,6 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
   const [isDigitacaoModalOpen, setIsDigitacaoModalOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [viewFilter, setViewFilter] = useState<'desmembres' | 'todos'>('desmembres')
-  const [completedRows, setCompletedRows] = useState<number[]>([])
 
   const vliResumoItems = useMemo(
     () => (activeResult ? extractResumoItemsFromVli(activeResult) : []),
@@ -74,7 +145,6 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
     setIsProcessing(true)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setCompletedRows([])
     setActiveViewMode('desmembres')
 
     try {
@@ -144,10 +214,14 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
     }
   }
 
-  const handleToggleRowCheck = (index: number) => {
-    setCompletedRows((prev) =>
-      prev.includes(index) ? prev.filter((i) => i !== index) : [...prev, index]
-    )
+  const handleClearSummary = () => {
+    setActiveResult(null)
+    setActiveFileName(null)
+    setErrorMessage(null)
+    setSuccessMessage(null)
+    setSearchQuery('')
+    setViewFilter('desmembres')
+    setActiveViewMode('desmembres')
   }
 
   // Filtragem dos dados
@@ -171,6 +245,16 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
     })
   }, [activeResult, viewFilter, searchQuery])
 
+  const showRecipient = useMemo(
+    () => displayedRows.some((row) => row.destinatario),
+    [displayedRows]
+  )
+
+  const desmembreWagonSet = useMemo(
+    () => new Set(activeResult?.desmembreWagons ?? []),
+    [activeResult]
+  )
+
   // Cores alternadas por agrupamento de vagão
   const colorClasses = [
     'bg-sky-100 dark:bg-sky-950/70 hover:bg-sky-200 dark:hover:bg-sky-900/80',
@@ -180,7 +264,8 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
   let previousVagao: string | null = null
 
   return (
-    <div className="space-y-6">
+    <div className={splitLayout ? 'contents' : 'space-y-6'}>
+      <div className={splitLayout ? 'min-w-0 space-y-6' : 'contents'}>
       {/* Banner Superior */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -215,6 +300,21 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
       {/* Caixa de Upload Drag & Drop */}
       <Card className="border-dashed border-2 border-sky-200 dark:border-sky-900/60 bg-white/60 dark:bg-zinc-900/60 hover:border-sky-400 transition-all">
         <CardContent className="p-6">
+          {activeResult && (
+            <div className="mb-3 flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleClearSummary}
+                disabled={isProcessing}
+                className="gap-1.5 text-zinc-600 hover:text-destructive"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Limpar resumo
+              </Button>
+            </div>
+          )}
           <div
             onDragOver={(e) => {
               e.preventDefault()
@@ -280,8 +380,11 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
           </div>
         </CardContent>
       </Card>
+      </div>
 
       {/* Alertas */}
+      {(errorMessage || successMessage || activeResult) && (
+      <div className={splitLayout ? 'col-span-full space-y-6' : 'contents'}>
       {errorMessage && (
         <div className="flex items-center gap-2.5 p-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs animate-in fade-in">
           <AlertCircle className="h-4 w-4 shrink-0" />
@@ -588,7 +691,7 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
                     <th className="px-4 py-3 text-left whitespace-nowrap bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
                       CNPJ Dest.
                     </th>
-                    {displayedRows.some((r) => r.destinatario) && (
+                    {showRecipient && (
                       <th className="px-4 py-3 text-left whitespace-nowrap">Destinatário</th>
                     )}
                   </tr>
@@ -601,78 +704,14 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
                         previousVagao = row.vagao
                       }
 
-                      const isCompleted = completedRows.includes(row.originalRowIndex)
-                      const isDesmembre = activeResult.desmembreWagons.includes(row.vagao)
-                      const rowBg = isCompleted
-                        ? 'bg-emerald-50/80 dark:bg-emerald-950/30'
-                        : colorClasses[currentGroupColor]
-
                       return (
-                        <tr key={idx} className={`${rowBg} transition-colors`}>
-                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleRowCheck(row.originalRowIndex)}
-                              className="cursor-pointer text-sky-600 dark:text-sky-400 hover:opacity-80"
-                            >
-                              {isCompleted ? (
-                                <CheckSquare className="h-4 w-4 text-emerald-600" />
-                              ) : (
-                                <Square className="h-4 w-4 text-zinc-400" />
-                              )}
-                            </button>
-                          </td>
-                          <td className="px-4 py-2.5 whitespace-nowrap font-bold text-zinc-900 dark:text-zinc-100">
-                            <div className="flex items-center gap-1.5">
-                              <span>{row.vagao}</span>
-                              {isDesmembre && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-sans font-semibold">
-                                  Desmembre
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                            {row.os || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                            {row.tara || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                            {row.pesoLiquido || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                            {row.pesoBruto || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-zinc-800 dark:text-zinc-200">
-                            {row.nfe || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-600 dark:text-zinc-400">
-                            {row.dataNfe || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                            {row.pesoNf || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-sky-700 dark:text-sky-300">
-                            {row.rateio || '-'}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                            {row.valorNf || '-'}
-                          </td>
-                          <td className="px-4 py-2.5 whitespace-nowrap text-[11px] text-zinc-500 dark:text-zinc-400 max-w-[280px] truncate" title={row.chaveNf}>
-                            {row.chaveNf || '-'}
-                          </td>
-                          <td className="px-4 py-2.5 whitespace-nowrap font-bold text-amber-900 dark:text-amber-200 bg-amber-50/50 dark:bg-amber-950/20">
-                            <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100">
-                              {row.cnpjDestFormatted || row.cnpjDest || '-'}
-                            </span>
-                          </td>
-                          {displayedRows.some((r) => r.destinatario) && (
-                            <td className="px-4 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-                              {row.destinatario || '-'}
-                            </td>
-                          )}
-                        </tr>
+                        <VliDesmembreTableRow
+                          key={idx}
+                          row={row}
+                          rowBg={colorClasses[currentGroupColor]}
+                          isDesmembre={desmembreWagonSet.has(row.vagao)}
+                          showRecipient={showRecipient}
+                        />
                       )
                     })
                   ) : (
@@ -689,6 +728,8 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
             </>
           )}
         </div>
+      )}
+      </div>
       )}
 
       {activeResult && (

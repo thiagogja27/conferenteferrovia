@@ -1532,6 +1532,17 @@ function resolveTransbordoByNameInText(text: string): CadastroTransbordo | null 
 export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
   if (!note || note.error) return null
 
+  if (note.nfeData?.transbordoFromDcl) {
+    const cadastro = resolveCustomTransbordoByCnpjInText(note.nfeData.transbordoCnpj)
+    if (!cadastro) return null
+
+    const digits = (cadastro.cnpj || '').replace(/\D/g, '')
+    const cnpj = digits.length === 14
+      ? `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`
+      : cadastro.cnpj || ''
+    return { nome: cadastro.nome, cnpj }
+  }
+
   const noteText = [
     note.xmlContent,
     note.xmlGerado,

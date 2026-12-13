@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckSquare, Download, FileSpreadsheet, Scale, Search, Square, TrainTrack, Upload } from 'lucide-react'
+import { AlertCircle, CheckSquare, Download, FileSpreadsheet, Scale, Search, Square, TrainTrack, Trash2, Upload } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { MrsExtractionResult, parseMrsExcelData, exportMrsExcelFile } from '@/lib/mrs-excel-parser'
+import { MrsExtractionResult, MrsRowData, parseMrsExcelData, exportMrsExcelFile } from '@/lib/mrs-excel-parser'
 import { extractResumoItemsFromMrs } from '@/lib/confronto-sobre-rodas-service'
 import { mapMrsToDigitacaoRows } from '@/lib/planilha-digitacao-export'
 import { ConfrontoSobreRodasView } from './confronto-sobre-rodas-view'
@@ -11,9 +11,44 @@ import { PlanilhaDigitacaoModal } from './planilha-digitacao-modal'
 interface MrsConverterTabProps {
   onNotify?: (message: string, type?: 'success' | 'warning' | 'error') => void
   loadedFiles?: any[]
+  splitLayout?: boolean
 }
 
-export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, loadedFiles = [] }) => {
+const MrsDesmembreTableRow = React.memo(({
+  row,
+  rowColor,
+}: {
+  row: MrsRowData
+  rowColor: string
+}) => {
+  const [isCompleted, setIsCompleted] = React.useState(false)
+
+  React.useEffect(() => {
+    setIsCompleted(false)
+  }, [row])
+
+  return (
+    <tr className={`border-b ${isCompleted ? 'bg-emerald-100 dark:bg-emerald-950/70' : rowColor} hover:brightness-95 dark:hover:brightness-125`}>
+      <td className="p-2">
+        <button
+          type="button"
+          aria-label={`${isCompleted ? 'Desmarcar' : 'Marcar'} vagão ${row.vagao} como conferido`}
+          aria-pressed={isCompleted}
+          onClick={() => setIsCompleted((current) => !current)}
+        >
+          {isCompleted ? <CheckSquare className="h-4 w-4 text-emerald-600" /> : <Square className="h-4 w-4" />}
+        </button>
+      </td>
+      <td className="p-2 font-semibold">{row.vagao}</td>
+      <td className="p-2">{row.bruto}</td>
+      <td className="p-2">{row.pesoNotaVagao}</td>
+      <td className="p-2">{row.dataEmissao}</td>
+      <td className="p-2">{row.cnpjDestFormatted || row.cnpjDest || '-'}</td>
+    </tr>
+  )
+})
+
+export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, loadedFiles = [], splitLayout = false }) => {
   const [isProcessing, setIsProcessing] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -22,7 +57,6 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
   const [activeFileName, setActiveFileName] = useState('')
   const [viewFilter, setViewFilter] = useState<'desmembres' | 'todos'>('desmembres')
   const [searchQuery, setSearchQuery] = useState('')
-  const [completedRows, setCompletedRows] = useState<number[]>([])
   const [activeViewMode, setActiveViewMode] = useState<'desmembres' | 'confronto'>('desmembres')
   const [isDigitacaoModalOpen, setIsDigitacaoModalOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -36,7 +70,6 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     setIsProcessing(true)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setCompletedRows([])
     setActiveResult(null)
     setActiveFileName('')
     setActiveViewMode('desmembres')
@@ -84,6 +117,16 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     if (activeResult) exportMrsExcelFile(activeResult)
   }
 
+  const handleClearSummary = () => {
+    setActiveResult(null)
+    setActiveFileName('')
+    setErrorMessage(null)
+    setSuccessMessage(null)
+    setSearchQuery('')
+    setViewFilter('desmembres')
+    setActiveViewMode('desmembres')
+  }
+
   let previousWagon: string | null = null
   let groupColorIndex = 0
   const desmembreRowColors = [
@@ -92,13 +135,21 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
   ]
 
   return (
-    <div className="space-y-5">
+    <div className={splitLayout ? 'contents' : 'space-y-5'}>
+      <div className={splitLayout ? 'min-w-0 space-y-5' : 'contents'}>
       <Card className="border-emerald-200 dark:border-emerald-900">
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><TrainTrack className="h-5 w-5 text-emerald-600" />Resumo MRS - Excel</CardTitle>
           <CardDescription>Carregue o resumo MRS em Excel para identificar vagões com CNPJs de destinatário diferentes.</CardDescription>
         </CardHeader>
         <CardContent>
+          {activeResult && (
+            <div className="mb-3 flex justify-end">
+              <Button type="button" size="sm" variant="outline" onClick={handleClearSummary} disabled={isProcessing} className="gap-1.5 text-zinc-600 hover:text-destructive">
+                <Trash2 className="h-3.5 w-3.5" />Limpar resumo
+              </Button>
+            </div>
+          )}
           <div
             className={`rounded-xl border-2 border-dashed p-8 text-center transition ${isDragOver ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/20' : 'border-zinc-300 dark:border-zinc-700'}`}
             onDragOver={(event) => { event.preventDefault(); setIsDragOver(true) }}
@@ -112,12 +163,14 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
               <Upload className="mr-2 h-4 w-4" />{isProcessing ? 'Processando...' : 'Selecionar Excel'}
             </Button>
           </div>
-
-          {errorMessage && <div className="mt-4 flex items-center gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300"><AlertCircle className="h-4 w-4" />{errorMessage}</div>}
-          {successMessage && <div className="mt-4 flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"><CheckSquare className="h-4 w-4" />{successMessage}</div>}
         </CardContent>
       </Card>
+      </div>
 
+      {(errorMessage || successMessage || activeResult) && (
+      <div className={splitLayout ? 'col-span-full space-y-5' : 'contents'}>
+      {errorMessage && <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300"><AlertCircle className="h-4 w-4" />{errorMessage}</div>}
+      {successMessage && <div className="flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"><CheckSquare className="h-4 w-4" />{successMessage}</div>}
       {activeResult && (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -169,16 +222,13 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
                       if (previousWagon !== null) groupColorIndex = 1 - groupColorIndex
                       previousWagon = row.vagao
                     }
-                    const isCompleted = completedRows.includes(row.originalRowIndex)
-                    const rowColor = isCompleted
-                      ? 'bg-emerald-100 dark:bg-emerald-950/70'
-                      : desmembreRowColors[groupColorIndex]
 
                     return (
-                    <tr key={`${row.originalRowIndex}-${row.vagao}`} className={`border-b ${rowColor} hover:brightness-95 dark:hover:brightness-125`}>
-                      <td className="p-2"><button onClick={() => setCompletedRows((current) => current.includes(row.originalRowIndex) ? current.filter((item) => item !== row.originalRowIndex) : [...current, row.originalRowIndex])}>{completedRows.includes(row.originalRowIndex) ? <CheckSquare className="h-4 w-4 text-emerald-600" /> : <Square className="h-4 w-4" />}</button></td>
-                      <td className="p-2 font-semibold">{row.vagao}</td><td className="p-2">{row.bruto}</td><td className="p-2">{row.pesoNotaVagao}</td><td className="p-2">{row.dataEmissao}</td><td className="p-2">{row.cnpjDestFormatted || row.cnpjDest || '-'}</td>
-                    </tr>
+                      <MrsDesmembreTableRow
+                        key={`${row.originalRowIndex}-${row.vagao}`}
+                        row={row}
+                        rowColor={desmembreRowColors[groupColorIndex]}
+                      />
                     )
                   })}</tbody>
                 </table>
@@ -197,6 +247,8 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
             onNotify={onNotify}
           />
         </>
+      )}
+      </div>
       )}
     </div>
   )
