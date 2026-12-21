@@ -1,8 +1,8 @@
-import * as XLSX from "xlsx";
 import { getPDFParse } from "./pdf-runtime";
 import {
   processRumoExtractedText,
   generateRumoWorkbook,
+  buildRumoExcelBase64,
 } from "../src/lib/rumo-pdf-parser";
 
 export const config = {
@@ -72,7 +72,7 @@ export default async function handler(req: any, res: any) {
 
     // Gera o arquivo Excel
     const wb = generateRumoWorkbook(result.aoaData, result.desmembreRows, result.cnpjData);
-    const excelBase64 = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
+    const excelBase64 = await buildRumoExcelBase64(wb);
 
     return res.status(200).json({
       message: "Arquivo processado e planilha gerada com sucesso!",

@@ -8,8 +8,7 @@ import { parseDanfeText, parseMultiDanfePdf } from "./src/lib/pdf-text-parser";
 import { auditarHeuristicaLocal } from "./src/lib/weight-ai-auditor";
 import { auditarLogisticaHeuristicaLocal } from "./src/lib/logistics-ai-auditor";
 import { extractTerminalFromDeliveryRule } from "./src/lib/terminal-utils";
-import * as XLSX from "xlsx";
-import { processRumoExtractedText, generateRumoWorkbook } from "./src/lib/rumo-pdf-parser";
+import { processRumoExtractedText, generateRumoWorkbook, buildRumoExcelBase64 } from "./src/lib/rumo-pdf-parser";
 
 dotenv.config();
 
@@ -167,8 +166,7 @@ app.post("/api/parse-rumo-pdf", async (req, res) => {
 
     // Gera o arquivo Excel no backend
     const wb = generateRumoWorkbook(result.aoaData, result.desmembreRows, result.cnpjData);
-    const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "buffer" });
-    const excelBase64 = (excelBuffer as Buffer).toString("base64");
+    const excelBase64 = await buildRumoExcelBase64(wb);
 
     return res.status(200).json({
       message: "Arquivo processado e planilha gerada com sucesso!",

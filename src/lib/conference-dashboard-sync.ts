@@ -1,5 +1,6 @@
 import {
   parseNFE,
+  extractMercadoria,
   extractNcmFromNote,
   verifyChaveCNPJ,
   type NFEData,
@@ -329,12 +330,13 @@ export function buildConferenceDashboardSnapshot(
       rawDestCnpj = emitCNPJ
     }
     const destCNPJ = rawDestCnpj ? formatCNPJ(rawDestCnpj) : ''
+    const produtoClassificadoPorNcm = extractMercadoria(f)
 
-    let produto = 'Outros'
+    let produto = 'OUTRO'
     if (nfe?.tipoProduto && nfe.tipoProduto !== 'OUTRO') {
       produto = nfe.tipoProduto
-    } else if (parsed?.prodNome) {
-      produto = parsed.prodNome
+    } else if (produtoClassificadoPorNcm !== 'N/I') {
+      produto = produtoClassificadoPorNcm
     }
     const produtoNcm = extractNcmFromNote(f)
 

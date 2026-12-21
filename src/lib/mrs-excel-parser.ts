@@ -1,4 +1,6 @@
 import * as XLSX from 'xlsx'
+import ExcelJS from 'exceljs'
+import { applyDesmembreGroupColors, downloadExcelWorkbook, workbookToBase64 } from './desmembre-excel-utils'
 
 export interface MrsRowData {
   vagao: string
@@ -105,8 +107,8 @@ function formatDateOnly(value: unknown): string {
   return text.replace(/\s+.*$/, '')
 }
 
-export function generateMrsWorkbook(allRows: MrsRowData[], desmembreRows: MrsRowData[], originalHeaders: string[]): XLSX.WorkBook {
-  const wb = XLSX.utils.book_new()
+export function generateMrsWorkbook(allRows: MrsRowData[], desmembreRows: MrsRowData[], originalHeaders: string[]): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook()
   const header = ['VAGAO', 'BRUTO', 'PESO_NOTA_VAGAO', 'DATA_EMISSAO', 'CNPJ_DESTINATARIO', ...originalHeaders.filter((item) => !['VAGAO', 'BRUTO', 'PESO_NOTA_VAGAO', 'DATA_EMISSAO', 'CNPJ_DESTINATARIO'].includes(item.toUpperCase()))]
 
   const makeTable = (rows: MrsRowData[]) => {
@@ -118,13 +120,15 @@ export function generateMrsWorkbook(allRows: MrsRowData[], desmembreRows: MrsRow
     return table
   }
 
-  const desmembrws = XLSX.utils.aoa_to_sheet(makeTable(desmembreRows))
-  desmembrws['!cols'] = header.map((name) => ({ wch: Math.min(Math.max(name.length + 2, 12), 32) }))
-  XLSX.utils.book_append_sheet(wb, desmembrws, 'Desmembres')
+  const columnWidths = header.map((name) => Math.min(Math.max(name.length + 2, 12), 32))
+  const desmembrws = wb.addWorksheet('Desmembres')
+  desmembrws.addRows(makeTable(desmembreRows))
+  desmembrws.columns = columnWidths.map((width) => ({ width }))
+  applyDesmembreGroupColors(desmembrws)
 
-  const allws = XLSX.utils.aoa_to_sheet(makeTable(allRows))
-  allws['!cols'] = desmembrws['!cols']
-  XLSX.utils.book_append_sheet(wb, allws, 'Dados Completos')
+  const allws = wb.addWorksheet('Dados Completos')
+  allws.addRows(makeTable(allRows))
+  allws.columns = columnWidths.map((width) => ({ width }))
 
   const resumen = [
     ['RESUMO MRS - CONTROLE DE DESMEMBRES'],
@@ -132,11 +136,11 @@ export function generateMrsWorkbook(allRows: MrsRowData[], desmembreRows: MrsRow
     ['Total de vagões com desmembre', String(new Set(desmembreRows.map((row) => row.vagao)).size)],
     ['Total de linhas desmembradas', String(desmembreRows.length)],
   ]
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resumen), 'Resumo')
+  wb.addWorksheet('Resumo').addRows(resumen)
   return wb
 }
 
-export function parseMrsExcelData(workbookData: ArrayBuffer | Uint8Array, fileName = 'resumo-mrs.xlsx'): MrsExtractionResult {
+export async function parseMrsExcelData(workbookData: ArrayBuffer | Uint8Array, fileName = 'resumo-mrs.xlsx'): Promise<MrsExtractionResult> {
   const wb = XLSX.read(workbookData, { type: 'array', cellDates: true })
   const sheetName = wb.SheetNames.find((name) => name.trim().toLowerCase() === 'dados')
   if (!sheetName) {
@@ -256,7 +260,7 @@ export function parseMrsExcelData(workbookData: ArrayBuffer | Uint8Array, fileNa
   }
 
   const wbOut = generateMrsWorkbook(allRows, desmembreRows, originalHeaders)
-  const excelBase64 = XLSX.write(wbOut, { bookType: 'xlsx', type: 'base64' })
+  const excelBase64 = await workbookToBase64(wbOut)
   const baseName = fileName.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')
 
   return {
@@ -271,7 +275,7 @@ export function parseMrsExcelData(workbookData: ArrayBuffer | Uint8Array, fileNa
   }
 }
 
-export function exportMrsExcelFile(result: MrsExtractionResult, fileName = result.outputFileName): void {
+export async function exportMrsExcelFile(result: MrsExtractionResult, fileName = result.outputFileName): Promise<void> {
   const wb = generateMrsWorkbook(result.allRows, result.desmembreRows, result.headers)
-  XLSX.writeFile(wb, fileName)
+  await downloadExcelWorkbook(wb, fileName)
 }

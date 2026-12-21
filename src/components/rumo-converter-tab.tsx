@@ -15,8 +15,6 @@ import {
   FileText,
   Trash2,
   Eye,
-  CheckSquare,
-  Square,
   Building2,
   Scale,
 } from 'lucide-react'
@@ -45,60 +43,13 @@ import { notifyWhatsAppEvent } from '@/lib/whatsapp-notifications'
 import { ConfrontoSobreRodasView } from './confronto-sobre-rodas-view'
 import { PlanilhaDigitacaoModal } from './planilha-digitacao-modal'
 import { mapRumoToDigitacaoRows } from '@/lib/planilha-digitacao-export'
+import { useFixedRowVirtualizer } from './use-fixed-row-virtualizer'
 
 interface RumoConverterTabProps {
   onNotify?: (message: string, type?: 'success' | 'warning' | 'error') => void
   loadedFiles?: any[]
   splitLayout?: boolean
 }
-
-const RumoDesmembreTableRow = React.memo(({
-  row,
-  rowBg,
-}: {
-  row: string[]
-  rowBg: string
-}) => {
-  const [isCompleted, setIsCompleted] = React.useState(false)
-
-  React.useEffect(() => {
-    setIsCompleted(false)
-  }, [row])
-
-  return (
-    <tr className={`${isCompleted ? 'bg-emerald-50/80 dark:bg-emerald-950/30' : rowBg} transition-colors`}>
-      <td className="px-4 py-2.5 whitespace-nowrap">
-        <button
-          type="button"
-          aria-label={`${isCompleted ? 'Desmarcar' : 'Marcar'} vagão ${row[0] || ''} como conferido`}
-          aria-pressed={isCompleted}
-          onClick={() => setIsCompleted((current) => !current)}
-          className="cursor-pointer text-indigo-600 dark:text-indigo-400 hover:opacity-80"
-        >
-          {isCompleted ? (
-            <CheckSquare className="h-4 w-4 text-emerald-600" />
-          ) : (
-            <Square className="h-4 w-4 text-zinc-400" />
-          )}
-        </button>
-      </td>
-      {row.map((cell, cellIndex) => (
-        <td
-          key={cellIndex}
-          className={`px-4 py-2.5 whitespace-nowrap ${
-            isCompleted
-              ? 'text-zinc-400 line-through'
-              : cellIndex === 0
-                ? 'font-bold text-zinc-900 dark:text-zinc-100'
-                : 'text-zinc-700 dark:text-zinc-300'
-          }`}
-        >
-          {cell || '-'}
-        </td>
-      ))}
-    </tr>
-  )
-})
 
 export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, loadedFiles = [], splitLayout = false }) => {
   const [subTab, setSubTab] = useState<'conversao' | 'dashboard' | 'historico'>('conversao')
@@ -151,7 +102,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
               clientResult.desmembreRows,
               clientResult.cnpjData
             )
-            excelBase64 = buildRumoExcelBase64(wb)
+            excelBase64 = await buildRumoExcelBase64(wb)
           }
         }
       } catch (clientErr) {
@@ -227,7 +178,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
       if (excelBase64) {
         downloadBase64Excel(excelBase64, extractionResult.outputFileName)
       } else {
-        exportRumoExcelFile(
+        await exportRumoExcelFile(
           extractionResult.aoaData,
           extractionResult.desmembreRows,
           extractionResult.cnpjData,
@@ -279,9 +230,6 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
   const mainTableHeader = activeResult?.aoaData?.[0] || []
   const mainTableBody = useMemo(() => activeResult?.aoaData?.slice(1) || [], [activeResult])
 
-  const desmembreHeader = activeResult?.desmembreRows?.[0] || []
-  const desmembreBody = useMemo(() => activeResult?.desmembreRows?.slice(1) || [], [activeResult])
-
   const filteredMainBody = useMemo(() => {
     if (!searchQuery.trim()) return mainTableBody
     const q = searchQuery.toLowerCase()
@@ -290,31 +238,18 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
     )
   }, [mainTableBody, searchQuery])
 
-  const filteredDesmembreBody = useMemo(() => {
-    if (!searchQuery.trim()) return desmembreBody
-    const q = searchQuery.toLowerCase()
-    return desmembreBody.filter((row) =>
-      row.some((cell) => cell && cell.toLowerCase().includes(q))
-    )
-  }, [desmembreBody, searchQuery])
-
-  const desmembreRowBackgrounds = useMemo(() => {
-    let lastWagonId: string | null = null
-    let colorIndex = 0
-    const colorClasses = [
-      'bg-amber-100 dark:bg-amber-950/70',
-      'bg-blue-100 dark:bg-blue-950/70',
-    ]
-
-    return filteredDesmembreBody.map((row, rowIndex) => {
-      const currentWagonId = row[0]
-      if (rowIndex === 0 || currentWagonId !== lastWagonId) {
-        if (rowIndex > 0) colorIndex = 1 - colorIndex
-        lastWagonId = currentWagonId
-      }
-      return colorClasses[colorIndex]
-    })
-  }, [filteredDesmembreBody])
+  const {
+    scrollContainerRef: mainTableScrollRef,
+    startIndex: mainTableStartIndex,
+    endIndex: mainTableEndIndex,
+    topSpacerHeight: mainTableTopSpacer,
+    bottomSpacerHeight: mainTableBottomSpacer,
+  } = useFixedRowVirtualizer(
+    filteredMainBody.length,
+    42,
+    8,
+    `${activeFileName ?? ''}:${searchQuery}`
+  )
 
   // 7. Agregações para o Dashboard Operacional (Trens por mês, Vagões por Destinatário, Peso por Mês)
   const { monthlyData, monthlyWeightData, consigneeData, trainOptions } = useMemo(() => {
@@ -461,19 +396,9 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
     setSuccessMessage(`Composição "${file.name}" carregada no painel para análise.`)
   }
 
-  const handleClearSummary = () => {
-    setActiveResult(null)
-    setActiveFileName(null)
-    setActiveFileBase64Excel(null)
-    setErrorMessage(null)
-    setSuccessMessage(null)
-    setSearchQuery('')
-    setActiveViewMode('desmembres')
-  }
-
   // 9. Re-exportar Excel de um envio do histórico
-  const handleExportHistoric = (file: RumoFileEntry) => {
-    exportRumoExcelFile(file.tableData, file.desmembreRows, file.cnpjData, file.name)
+  const handleExportHistoric = async (file: RumoFileEntry) => {
+    await exportRumoExcelFile(file.tableData, file.desmembreRows, file.cnpjData, file.name)
     if (onNotify) {
       onNotify(`Download do arquivo "${file.name}" iniciado.`, 'success')
     }
@@ -482,6 +407,16 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
   // 10. Remover item da lista local temporária
   const handleDeleteHistoric = (id: string) => {
     setHistoryFiles((prev) => prev.filter((file) => file.id !== id))
+  }
+
+  const handleClearSummary = () => {
+    setActiveResult(null)
+    setActiveFileName(null)
+    setActiveFileBase64Excel(null)
+    setErrorMessage(null)
+    setSuccessMessage(null)
+    setSearchQuery('')
+    setActiveViewMode('desmembres')
   }
 
   return (
@@ -704,11 +639,11 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
                   </span>
                   <Button
                     size="sm"
-                    onClick={() => {
+                    onClick={async () => {
                       if (activeFileBase64Excel) {
                         downloadBase64Excel(activeFileBase64Excel, activeResult.outputFileName)
                       } else {
-                        exportRumoExcelFile(
+                        await exportRumoExcelFile(
                           activeResult.aoaData,
                           activeResult.desmembreRows,
                           activeResult.cnpjData,
@@ -842,58 +777,6 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
                 )}
               </div>
 
-              {/* Tabela de Detalhes dos Desmembres com Checkbox de Conferência */}
-              {desmembreBody.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                      <span>Detalhes dos Desmembres</span>
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-normal">
-                        {filteredDesmembreBody.length} item(ns)
-                      </span>
-                    </h3>
-                    <span className="text-[11px] text-zinc-500">
-                      Marque a caixa para sinalizar vagão conferido
-                    </span>
-                  </div>
-
-                  <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs">
-                    <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
-                      <thead className="bg-zinc-50 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 uppercase text-[10px] font-bold tracking-wider">
-                        <tr>
-                          <th className="px-4 py-3 text-left whitespace-nowrap">Concluído</th>
-                          {desmembreHeader.map((col, idx) => (
-                            <th key={idx} className="px-4 py-3 text-left whitespace-nowrap">
-                              {col}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 font-mono">
-                        {filteredDesmembreBody.length > 0 ? (
-                          filteredDesmembreBody.map((row, rowIndex) => (
-                            <RumoDesmembreTableRow
-                              key={rowIndex}
-                              row={row}
-                              rowBg={desmembreRowBackgrounds[rowIndex]}
-                            />
-                          ))
-                        ) : (
-                          <tr>
-                            <td
-                              colSpan={desmembreHeader.length + 1}
-                              className="text-center py-6 text-zinc-400"
-                            >
-                              Nenhum desmembre encontrado com o filtro aplicado.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
               {/* Tabela de Todos os Dados Extraídos */}
               {mainTableBody.length > 0 && (
                 <div className="space-y-3">
@@ -906,7 +789,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
                     </h3>
                   </div>
 
-                  <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs max-h-[600px] custom-scrollbar">
+                  <div ref={mainTableScrollRef} className="overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs max-h-[600px] custom-scrollbar">
                     <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
                       <thead className="bg-zinc-50 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 uppercase text-[10px] font-bold tracking-wider sticky top-0 z-10">
                         <tr>
@@ -919,9 +802,18 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
                       </thead>
                       <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
                         {filteredMainBody.length > 0 ? (
-                          filteredMainBody.map((row, rowIndex) => (
+                          <>
+                            {mainTableTopSpacer > 0 && (
+                              <tr aria-hidden="true">
+                                <td colSpan={mainTableHeader.length} className="p-0 border-0" style={{ height: mainTableTopSpacer }} />
+                              </tr>
+                            )}
+                            {filteredMainBody.slice(mainTableStartIndex, mainTableEndIndex).map((row, visibleIndex) => {
+                              const rowIndex = mainTableStartIndex + visibleIndex
+                              return (
                             <tr
                               key={rowIndex}
+                              style={{ height: 42 }}
                               className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors"
                             >
                               {row.map((cell, cellIndex) => (
@@ -937,7 +829,14 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, lo
                                 </td>
                               ))}
                             </tr>
-                          ))
+                              )
+                            })}
+                            {mainTableBottomSpacer > 0 && (
+                              <tr aria-hidden="true">
+                                <td colSpan={mainTableHeader.length} className="p-0 border-0" style={{ height: mainTableBottomSpacer }} />
+                              </tr>
+                            )}
+                          </>
                         ) : (
                           <tr>
                             <td

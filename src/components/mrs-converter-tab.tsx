@@ -1,8 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckSquare, Download, FileSpreadsheet, Scale, Search, Square, TrainTrack, Trash2, Upload } from 'lucide-react'
+import { AlertCircle, CheckSquare, Download, FileSpreadsheet, Scale, TrainTrack, Trash2, Upload } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { MrsExtractionResult, MrsRowData, parseMrsExcelData, exportMrsExcelFile } from '@/lib/mrs-excel-parser'
+import { MrsExtractionResult, parseMrsExcelData, exportMrsExcelFile } from '@/lib/mrs-excel-parser'
 import { extractResumoItemsFromMrs } from '@/lib/confronto-sobre-rodas-service'
 import { mapMrsToDigitacaoRows } from '@/lib/planilha-digitacao-export'
 import { ConfrontoSobreRodasView } from './confronto-sobre-rodas-view'
@@ -14,40 +14,6 @@ interface MrsConverterTabProps {
   splitLayout?: boolean
 }
 
-const MrsDesmembreTableRow = React.memo(({
-  row,
-  rowColor,
-}: {
-  row: MrsRowData
-  rowColor: string
-}) => {
-  const [isCompleted, setIsCompleted] = React.useState(false)
-
-  React.useEffect(() => {
-    setIsCompleted(false)
-  }, [row])
-
-  return (
-    <tr className={`border-b ${isCompleted ? 'bg-emerald-100 dark:bg-emerald-950/70' : rowColor} hover:brightness-95 dark:hover:brightness-125`}>
-      <td className="p-2">
-        <button
-          type="button"
-          aria-label={`${isCompleted ? 'Desmarcar' : 'Marcar'} vagão ${row.vagao} como conferido`}
-          aria-pressed={isCompleted}
-          onClick={() => setIsCompleted((current) => !current)}
-        >
-          {isCompleted ? <CheckSquare className="h-4 w-4 text-emerald-600" /> : <Square className="h-4 w-4" />}
-        </button>
-      </td>
-      <td className="p-2 font-semibold">{row.vagao}</td>
-      <td className="p-2">{row.bruto}</td>
-      <td className="p-2">{row.pesoNotaVagao}</td>
-      <td className="p-2">{row.dataEmissao}</td>
-      <td className="p-2">{row.cnpjDestFormatted || row.cnpjDest || '-'}</td>
-    </tr>
-  )
-})
-
 export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, loadedFiles = [], splitLayout = false }) => {
   const [isProcessing, setIsProcessing] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
@@ -55,8 +21,6 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [activeResult, setActiveResult] = useState<MrsExtractionResult | null>(null)
   const [activeFileName, setActiveFileName] = useState('')
-  const [viewFilter, setViewFilter] = useState<'desmembres' | 'todos'>('desmembres')
-  const [searchQuery, setSearchQuery] = useState('')
   const [activeViewMode, setActiveViewMode] = useState<'desmembres' | 'confronto'>('desmembres')
   const [isDigitacaoModalOpen, setIsDigitacaoModalOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -75,7 +39,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     setActiveViewMode('desmembres')
 
     try {
-      const result = parseMrsExcelData(await file.arrayBuffer(), file.name)
+      const result = await parseMrsExcelData(await file.arrayBuffer(), file.name)
       if (!result.allRows.length) throw new Error('Não foram encontrados registros de vagões válidos nesta planilha.')
 
       setActiveResult(result)
@@ -99,22 +63,13 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     }
   }
 
-  const displayedRows = useMemo(() => {
-    if (!activeResult) return []
-    const rows = viewFilter === 'desmembres' ? activeResult.desmembreRows : activeResult.allRows
-    const query = searchQuery.trim().toLowerCase()
-    if (!query) return rows
-    return rows.filter((row) => [row.vagao, row.bruto, row.pesoNotaVagao, row.dataEmissao, row.cnpjDest, row.cnpjDestFormatted]
-      .some((value) => value.toLowerCase().includes(query)))
-  }, [activeResult, viewFilter, searchQuery])
-
   const mrsResumoItems = useMemo(
     () => (activeResult ? extractResumoItemsFromMrs(activeResult) : []),
     [activeResult]
   )
 
-  const downloadCurrent = () => {
-    if (activeResult) exportMrsExcelFile(activeResult)
+  const downloadCurrent = async () => {
+    if (activeResult) await exportMrsExcelFile(activeResult)
   }
 
   const handleClearSummary = () => {
@@ -122,17 +77,8 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     setActiveFileName('')
     setErrorMessage(null)
     setSuccessMessage(null)
-    setSearchQuery('')
-    setViewFilter('desmembres')
     setActiveViewMode('desmembres')
   }
-
-  let previousWagon: string | null = null
-  let groupColorIndex = 0
-  const desmembreRowColors = [
-    'bg-amber-100 dark:bg-amber-950/70',
-    'bg-sky-100 dark:bg-sky-950/70',
-  ]
 
   return (
     <div className={splitLayout ? 'contents' : 'space-y-5'}>
@@ -188,6 +134,9 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
                 <Scale className="mr-2 h-4 w-4" />Confronto Sobre Rodas
               </Button>
             </div>
+              <Button size="sm" variant="outline" onClick={downloadCurrent}>
+                <Download className="mr-2 h-4 w-4" />Exportar Desmembres
+              </Button>
             <Button size="sm" className="bg-emerald-600 text-white hover:bg-emerald-700" onClick={() => setIsDigitacaoModalOpen(true)}>
               <FileSpreadsheet className="mr-2 h-4 w-4" />Planilha de Digitação
             </Button>
@@ -202,39 +151,6 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
               outputFileName={activeResult.outputFileName}
               onNotify={onNotify}
             />
-          ) : (
-          <Card>
-            <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div><CardTitle className="text-base">{viewFilter === 'desmembres' ? 'Vagões em desmembre' : 'Todos os registros'}</CardTitle><CardDescription>{displayedRows.length} registro(s)</CardDescription></div>
-              <div className="flex flex-wrap gap-2">
-                <div className="relative"><Search className="absolute left-3 top-2.5 h-4 w-4 text-zinc-400" /><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Buscar vagão ou CNPJ" className="h-9 rounded-lg border pl-9 pr-3 text-sm dark:border-zinc-700 dark:bg-zinc-900" /></div>
-                <Button size="sm" variant={viewFilter === 'desmembres' ? 'default' : 'outline'} onClick={() => setViewFilter('desmembres')}>Desmembres</Button>
-                <Button size="sm" variant={viewFilter === 'todos' ? 'default' : 'outline'} onClick={() => setViewFilter('todos')}>Todos</Button>
-                <Button size="sm" variant="outline" onClick={downloadCurrent}><Download className="mr-2 h-4 w-4" />Excel</Button>
-              </div>
-            </CardHeader>
-            <CardContent className="overflow-x-auto">
-              {displayedRows.length ? (
-                <table className="w-full text-xs">
-                  <thead><tr className="border-b text-left"><th className="p-2"></th><th className="p-2">Vagão</th><th className="p-2">Bruto</th><th className="p-2">Peso Nota Vagão</th><th className="p-2">Data Emissão</th><th className="p-2">CNPJ Destinatário</th></tr></thead>
-                  <tbody>{displayedRows.map((row) => {
-                    if (previousWagon !== row.vagao) {
-                      if (previousWagon !== null) groupColorIndex = 1 - groupColorIndex
-                      previousWagon = row.vagao
-                    }
-
-                    return (
-                      <MrsDesmembreTableRow
-                        key={`${row.originalRowIndex}-${row.vagao}`}
-                        row={row}
-                        rowColor={desmembreRowColors[groupColorIndex]}
-                      />
-                    )
-                  })}</tbody>
-                </table>
-              ) : <p className="p-6 text-center text-sm text-zinc-500">Nenhum registro encontrado.</p>}
-            </CardContent>
-          </Card>
           )}
 
           <PlanilhaDigitacaoModal

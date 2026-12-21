@@ -1,4 +1,6 @@
 import * as XLSX from 'xlsx'
+import ExcelJS from 'exceljs'
+import { applyDesmembreGroupColors, downloadExcelWorkbook, workbookToBase64 } from './desmembre-excel-utils'
 
 export interface VliMetadata {
   prefixoTrem?: string
@@ -102,10 +104,10 @@ function normalizeHeader(str: string): string {
 /**
  * Lê e analisa a planilha do Relatório Resumo VLI
  */
-export function parseVliExcelData(
+export async function parseVliExcelData(
   workbookData: ArrayBuffer | Uint8Array,
   fileName: string = 'resumo-vli.xlsx'
-): VliExtractionResult {
+): Promise<VliExtractionResult> {
   const wb = XLSX.read(workbookData, { type: 'array', cellDates: true })
 
   // Seleciona a primeira aba ou aba que contenha Resumo/Dados
@@ -469,7 +471,7 @@ export function parseVliExcelData(
 
   // Gera o workbook Excel
   const wbOut = generateVliWorkbook(allRows, desmembreRows, rawHeaders, metadata)
-  const excelBase64 = XLSX.write(wbOut, { bookType: 'xlsx', type: 'base64' })
+  const excelBase64 = await workbookToBase64(wbOut)
 
   return {
     metadata,
@@ -493,8 +495,8 @@ export function generateVliWorkbook(
   desmembreRows: VliRowData[],
   originalHeaders: string[],
   metadata: VliMetadata
-): XLSX.WorkBook {
-  const wb = XLSX.utils.book_new()
+): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook()
 
   // 1. Aba de Desmembres (Principal)
   const desmembreHeader = [
@@ -532,24 +534,12 @@ export function generateVliWorkbook(
     ])
   })
 
-  const wsDesmembres = XLSX.utils.aoa_to_sheet(desmembreTableData)
+  const wsDesmembres = wb.addWorksheet('Desmembres')
+  wsDesmembres.addRows(desmembreTableData)
   // Configura largura das colunas
-  wsDesmembres['!cols'] = [
-    { wch: 12 }, // Vagão
-    { wch: 12 }, // OS
-    { wch: 10 }, // Tara
-    { wch: 14 }, // Peso Liq
-    { wch: 12 }, // Peso Bruto
-    { wch: 12 }, // NFe
-    { wch: 14 }, // Data NFe
-    { wch: 12 }, // Peso NF
-    { wch: 12 }, // Rateio
-    { wch: 14 }, // Valor NF
-    { wch: 48 }, // Chave NF
-    { wch: 22 }, // CNPJ Dest.
-    { wch: 30 }, // Destinatário
-  ]
-  XLSX.utils.book_append_sheet(wb, wsDesmembres, 'Desmembres')
+  const desmembreColumnWidths = [12, 12, 10, 14, 12, 12, 14, 12, 12, 14, 48, 22, 30]
+  wsDesmembres.columns = desmembreColumnWidths.map((width) => ({ width }))
+  applyDesmembreGroupColors(wsDesmembres)
 
   // 2. Aba de Todos os Registros
   const allRowsTableData: string[][] = [desmembreHeader]
@@ -570,9 +560,9 @@ export function generateVliWorkbook(
       row.destinatario || '',
     ])
   })
-  const wsAll = XLSX.utils.aoa_to_sheet(allRowsTableData)
-  wsAll['!cols'] = wsDesmembres['!cols']
-  XLSX.utils.book_append_sheet(wb, wsAll, 'Dados Completos')
+  const wsAll = wb.addWorksheet('Dados Completos')
+  wsAll.addRows(allRowsTableData)
+  wsAll.columns = desmembreColumnWidths.map((width) => ({ width }))
 
   // 3. Aba de Resumo Metadados e CNPJs
   const metaRows: string[][] = [
@@ -589,8 +579,7 @@ export function generateVliWorkbook(
     ['Total Vagões com Desmembre', String(new Set(desmembreRows.map((r) => r.vagao)).size)],
     ['Total Linhas Desmembradas', String(desmembreRows.length)],
   ]
-  const wsMeta = XLSX.utils.aoa_to_sheet(metaRows)
-  XLSX.utils.book_append_sheet(wb, wsMeta, 'Resumo')
+  wb.addWorksheet('Resumo').addRows(metaRows)
 
   return wb
 }
@@ -598,13 +587,13 @@ export function generateVliWorkbook(
 /**
  * Função utilitária para exportar e baixar o arquivo .xlsx
  */
-export function exportVliExcelFile(
+export async function exportVliExcelFile(
   allRows: VliRowData[],
   desmembreRows: VliRowData[],
   originalHeaders: string[],
   metadata: VliMetadata,
   fileName: string = 'desmembre_vli.xlsx'
-) {
+): Promise<void> {
   const wb = generateVliWorkbook(allRows, desmembreRows, originalHeaders, metadata)
-  XLSX.writeFile(wb, fileName)
+  await downloadExcelWorkbook(wb, fileName)
 }

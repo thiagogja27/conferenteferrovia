@@ -3,16 +3,12 @@ import {
   Upload,
   FileSpreadsheet,
   Download,
-  Search,
   CheckCircle2,
   TrainTrack,
   RefreshCw,
   AlertCircle,
   Layers,
-  Square,
-  CheckSquare,
   Building2,
-  Filter,
   ArrowRight,
   Info,
   Scale,
@@ -24,7 +20,6 @@ import {
   parseVliExcelData,
   exportVliExcelFile,
   VliExtractionResult,
-  VliRowData,
 } from '@/lib/vli-excel-parser'
 import { notifyWhatsAppEvent } from '@/lib/whatsapp-notifications'
 import { getOperatorName } from '@/lib/firebase-realtime'
@@ -39,76 +34,6 @@ interface VliConverterTabProps {
   splitLayout?: boolean
 }
 
-const VliDesmembreTableRow = React.memo(({
-  row,
-  rowBg,
-  isDesmembre,
-  showRecipient,
-}: {
-  row: VliRowData
-  rowBg: string
-  isDesmembre: boolean
-  showRecipient: boolean
-}) => {
-  const [isCompleted, setIsCompleted] = React.useState(false)
-
-  React.useEffect(() => {
-    setIsCompleted(false)
-  }, [row])
-
-  return (
-    <tr className={`${isCompleted ? 'bg-emerald-50/80 dark:bg-emerald-950/30' : rowBg} transition-colors`}>
-      <td className="px-3 py-2.5 text-center whitespace-nowrap">
-        <button
-          type="button"
-          aria-label={`${isCompleted ? 'Desmarcar' : 'Marcar'} vagão ${row.vagao} como conferido`}
-          aria-pressed={isCompleted}
-          onClick={() => setIsCompleted((current) => !current)}
-          className="cursor-pointer text-sky-600 dark:text-sky-400 hover:opacity-80"
-        >
-          {isCompleted ? (
-            <CheckSquare className="h-4 w-4 text-emerald-600" />
-          ) : (
-            <Square className="h-4 w-4 text-zinc-400" />
-          )}
-        </button>
-      </td>
-      <td className="px-4 py-2.5 whitespace-nowrap font-bold text-zinc-900 dark:text-zinc-100">
-        <div className="flex items-center gap-1.5">
-          <span>{row.vagao}</span>
-          {isDesmembre && (
-            <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-sans font-semibold">
-              Desmembre
-            </span>
-          )}
-        </div>
-      </td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.os || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.tara || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.pesoLiquido || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.pesoBruto || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-zinc-800 dark:text-zinc-200">{row.nfe || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-600 dark:text-zinc-400">{row.dataNfe || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.pesoNf || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap font-semibold text-sky-700 dark:text-sky-300">{row.rateio || '-'}</td>
-      <td className="px-3 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">{row.valorNf || '-'}</td>
-      <td className="px-4 py-2.5 whitespace-nowrap text-[11px] text-zinc-500 dark:text-zinc-400 max-w-[280px] truncate" title={row.chaveNf}>
-        {row.chaveNf || '-'}
-      </td>
-      <td className="px-4 py-2.5 whitespace-nowrap font-bold text-amber-900 dark:text-amber-200 bg-amber-50/50 dark:bg-amber-950/20">
-        <span className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100">
-          {row.cnpjDestFormatted || row.cnpjDest || '-'}
-        </span>
-      </td>
-      {showRecipient && (
-        <td className="px-4 py-2.5 whitespace-nowrap text-zinc-700 dark:text-zinc-300">
-          {row.destinatario || '-'}
-        </td>
-      )}
-    </tr>
-  )
-})
-
 export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, loadedFiles = [], splitLayout = false }) => {
   // Estados de Upload e Processamento
   const [isProcessing, setIsProcessing] = useState(false)
@@ -119,13 +44,10 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
 
   // Dados da extração ativa
   const [activeResult, setActiveResult] = useState<VliExtractionResult | null>(null)
-  const [activeFileName, setActiveFileName] = useState<string | null>(null)
 
   // Filtros e conferência
   const [activeViewMode, setActiveViewMode] = useState<'desmembres' | 'confronto'>('desmembres')
   const [isDigitacaoModalOpen, setIsDigitacaoModalOpen] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [viewFilter, setViewFilter] = useState<'desmembres' | 'todos'>('desmembres')
 
   const vliResumoItems = useMemo(
     () => (activeResult ? extractResumoItemsFromVli(activeResult) : []),
@@ -149,20 +71,19 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
 
     try {
       const arrayBuffer = await file.arrayBuffer()
-      const result = parseVliExcelData(arrayBuffer, file.name)
+      const result = await parseVliExcelData(arrayBuffer, file.name)
 
       if (!result.allRows || result.allRows.length === 0) {
         throw new Error('Não foram encontrados registros de vagões válidos nesta planilha.')
       }
 
       setActiveResult(result)
-      setActiveFileName(file.name)
 
       // Download automático do arquivo de desmembres gerado
       if (result.excelBase64) {
         downloadBase64(result.excelBase64, result.outputFileName)
       } else {
-        exportVliExcelFile(
+        await exportVliExcelFile(
           result.allRows,
           result.desmembreRows,
           result.headers,
@@ -216,52 +137,10 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
 
   const handleClearSummary = () => {
     setActiveResult(null)
-    setActiveFileName(null)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setSearchQuery('')
-    setViewFilter('desmembres')
     setActiveViewMode('desmembres')
   }
-
-  // Filtragem dos dados
-  const displayedRows = useMemo(() => {
-    if (!activeResult) return []
-    const sourceRows = viewFilter === 'desmembres' ? activeResult.desmembreRows : activeResult.allRows
-
-    if (!searchQuery.trim()) return sourceRows
-
-    const q = searchQuery.toLowerCase().trim()
-    return sourceRows.filter((r) => {
-      return (
-        r.vagao.toLowerCase().includes(q) ||
-        r.nfe.toLowerCase().includes(q) ||
-        r.chaveNf.toLowerCase().includes(q) ||
-        r.cnpjDest.toLowerCase().includes(q) ||
-        r.cnpjDestFormatted.toLowerCase().includes(q) ||
-        (r.destinatario && r.destinatario.toLowerCase().includes(q)) ||
-        r.os.toLowerCase().includes(q)
-      )
-    })
-  }, [activeResult, viewFilter, searchQuery])
-
-  const showRecipient = useMemo(
-    () => displayedRows.some((row) => row.destinatario),
-    [displayedRows]
-  )
-
-  const desmembreWagonSet = useMemo(
-    () => new Set(activeResult?.desmembreWagons ?? []),
-    [activeResult]
-  )
-
-  // Cores alternadas por agrupamento de vagão
-  const colorClasses = [
-    'bg-sky-100 dark:bg-sky-950/70 hover:bg-sky-200 dark:hover:bg-sky-900/80',
-    'bg-amber-100 dark:bg-amber-950/70 hover:bg-amber-200 dark:hover:bg-amber-900/80',
-  ]
-  let currentGroupColor = 0
-  let previousVagao: string | null = null
 
   return (
     <div className={splitLayout ? 'contents' : 'space-y-6'}>
@@ -401,11 +280,11 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
           {activeResult && (
             <Button
               size="sm"
-              onClick={() => {
+              onClick={async () => {
                 if (activeResult.excelBase64) {
                   downloadBase64(activeResult.excelBase64, activeResult.outputFileName)
                 } else {
-                  exportVliExcelFile(
+                  await exportVliExcelFile(
                     activeResult.allRows,
                     activeResult.desmembreRows,
                     activeResult.headers,
@@ -486,11 +365,11 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
               </span>
               <Button
                 size="sm"
-                onClick={() => {
+                onClick={async () => {
                   if (activeResult.excelBase64) {
                     downloadBase64(activeResult.excelBase64, activeResult.outputFileName)
                   } else {
-                    exportVliExcelFile(
+                    await exportVliExcelFile(
                       activeResult.allRows,
                       activeResult.desmembreRows,
                       activeResult.headers,
@@ -607,124 +486,6 @@ export const VliConverterTab: React.FC<VliConverterTabProps> = ({ onNotify, load
             </Card>
           )}
 
-          {/* Barra de Ações: Filtro Desmembres vs Todos + Campo de Pesquisa */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700">
-              <button
-                type="button"
-                onClick={() => setViewFilter('desmembres')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  viewFilter === 'desmembres'
-                    ? 'bg-white dark:bg-zinc-900 text-sky-600 dark:text-sky-400 shadow-2xs'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-foreground'
-                }`}
-              >
-                Apenas Desmembres ({activeResult.desmembreRows.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewFilter('todos')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                  viewFilter === 'todos'
-                    ? 'bg-white dark:bg-zinc-900 text-sky-600 dark:text-sky-400 shadow-2xs'
-                    : 'text-zinc-600 dark:text-zinc-400 hover:text-foreground'
-                }`}
-              >
-                Todos os Registros ({activeResult.allRows.length})
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 bg-white dark:bg-zinc-900 p-2 rounded-xl border border-zinc-200 dark:border-zinc-800 shadow-2xs flex-1 max-w-md">
-              <Search className="h-4 w-4 text-zinc-400 ml-2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar por vagão, NFe, chave, CNPJ Dest..."
-                className="w-full bg-transparent border-none text-xs text-foreground placeholder:text-zinc-400 focus:outline-hidden"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="text-xs text-zinc-400 hover:text-foreground px-2 cursor-pointer"
-                >
-                  Limpar
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Tabela de Dados */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                <span>
-                  {viewFilter === 'desmembres'
-                    ? 'Vagões Desmembrados (CNPJ Dest. Divergentes)'
-                    : 'Todos os Registros da Planilha VLI'}
-                </span>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 font-normal">
-                  {displayedRows.length} linha(s) exibida(s)
-                </span>
-              </h3>
-              <span className="text-[11px] text-zinc-500 hidden sm:inline">
-                Marque a caixa para sinalizar item conferido
-              </span>
-            </div>
-
-            <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs max-h-[600px] custom-scrollbar">
-              <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
-                <thead className="bg-zinc-50 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 uppercase text-[10px] font-bold tracking-wider sticky top-0 z-10">
-                  <tr>
-                    <th className="px-3 py-3 text-center w-10">Status</th>
-                    <th className="px-4 py-3 text-left whitespace-nowrap">Vagão</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">OS</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Tara</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Peso Líq.</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Peso (TB)</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">NFe</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Data NFe</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Peso NF</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Rateio</th>
-                    <th className="px-3 py-3 text-left whitespace-nowrap">Valor NF</th>
-                    <th className="px-4 py-3 text-left whitespace-nowrap">Chave NF</th>
-                    <th className="px-4 py-3 text-left whitespace-nowrap bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300">
-                      CNPJ Dest.
-                    </th>
-                    {showRecipient && (
-                      <th className="px-4 py-3 text-left whitespace-nowrap">Destinatário</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 font-mono">
-                  {displayedRows.length > 0 ? (
-                    displayedRows.map((row, idx) => {
-                      if (previousVagao !== row.vagao) {
-                        currentGroupColor = 1 - currentGroupColor
-                        previousVagao = row.vagao
-                      }
-
-                      return (
-                        <VliDesmembreTableRow
-                          key={idx}
-                          row={row}
-                          rowBg={colorClasses[currentGroupColor]}
-                          isDesmembre={desmembreWagonSet.has(row.vagao)}
-                          showRecipient={showRecipient}
-                        />
-                      )
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={14} className="text-center py-8 text-zinc-400">
-                        Nenhum registro encontrado com os filtros atuais.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
             </>
           )}
         </div>

@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { extractCfopFromNote, extractNcmFromNote, parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
+import { extractCfopFromNote, extractMercadoria, extractNcmFromNote, parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
 import { type ParsedNFeData } from "@/lib/pdf-text-parser"
 import { ChaveDestinatarioDashboard } from "@/components/chave-destinatario-dashboard"
 import {
@@ -211,12 +211,13 @@ export function getNoteDetails(
   const isConformeCNPJ = confrontoChaveXDest === "IGUAIS"
   const cfop = extractCfopFromNote(f)
   const produtoNcm = extractNcmFromNote(f)
+  const produtoClassificadoPorNcm = extractMercadoria(f)
 
-  let produto = "Outros"
+  let produto = "OUTRO"
   if (nfe?.tipoProduto && nfe.tipoProduto !== "OUTRO") {
     produto = nfe.tipoProduto
-  } else if (parsed?.prodNome) {
-    produto = parsed.prodNome
+  } else if (produtoClassificadoPorNcm !== "N/I") {
+    produto = produtoClassificadoPorNcm
   }
 
   const explicitInfCpl = nfe?.informacoesComplementares || parsed?.infCpl || ""
