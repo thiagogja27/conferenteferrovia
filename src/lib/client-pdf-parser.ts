@@ -41,35 +41,43 @@ export async function extractPdfTextWithPdfJs(arrayBuffer: ArrayBuffer): Promise
       useSystemFonts: true,
     })
     const pdfDoc = await loadingTask.promise
-    const pages: { num: number; text: string }[] = []
-    const fullTextParts: string[] = []
+    const pages: { num: number; text: string }[] = new Array(pdfDoc.numPages)
+    let nextPageNumber = 1
 
-    for (let i = 1; i <= pdfDoc.numPages; i++) {
-      const page = await pdfDoc.getPage(i)
-      const textContent = await page.getTextContent()
-      
-      let pageText = ''
-      let lastY: number | null = null
-      for (const item of textContent.items as any[]) {
-        const str = item.str ?? ''
-        const currentY = item.transform ? item.transform[5] : null
-        
-        if (lastY !== null && currentY !== null && Math.abs(currentY - lastY) > 3) {
-          pageText += '\n'
-        } else if (item.hasEOL) {
-          pageText += '\n'
-        } else if (pageText.length > 0 && !pageText.endsWith('\n') && !pageText.endsWith(' ') && str) {
-          pageText += ' '
+    const extractPage = async () => {
+      while (true) {
+        const pageNumber = nextPageNumber++
+        if (pageNumber > pdfDoc.numPages) return
+
+        const page = await pdfDoc.getPage(pageNumber)
+        const textContent = await page.getTextContent()
+        let pageText = ''
+        let lastY: number | null = null
+
+        for (const item of textContent.items as any[]) {
+          const str = item.str ?? ''
+          const currentY = item.transform ? item.transform[5] : null
+
+          if (lastY !== null && currentY !== null && Math.abs(currentY - lastY) > 3) {
+            pageText += '\n'
+          } else if (item.hasEOL) {
+            pageText += '\n'
+          } else if (pageText.length > 0 && !pageText.endsWith('\n') && !pageText.endsWith(' ') && str) {
+            pageText += ' '
+          }
+          pageText += str
+          if (currentY !== null) {
+            lastY = currentY
+          }
         }
-        pageText += str
-        if (currentY !== null) {
-          lastY = currentY
-        }
+
+        pages[pageNumber - 1] = { num: pageNumber, text: pageText }
       }
-
-      pages.push({ num: i, text: pageText })
-      fullTextParts.push(pageText)
     }
+
+    const pageWorkerCount = Math.min(3, pdfDoc.numPages)
+    await Promise.all(Array.from({ length: pageWorkerCount }, () => extractPage()))
+    const fullTextParts = pages.map((page) => page.text)
 
     if (fullTextParts.length > 0 && fullTextParts.join(' ').trim().length > 10) {
       return {
