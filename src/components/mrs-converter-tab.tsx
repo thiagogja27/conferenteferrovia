@@ -21,7 +21,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [activeResult, setActiveResult] = useState<MrsExtractionResult | null>(null)
   const [activeFileName, setActiveFileName] = useState('')
-  const [activeViewMode, setActiveViewMode] = useState<'desmembres' | 'confronto'>('desmembres')
+  const [activeViewMode, setActiveViewMode] = useState<'confronto'>('confronto')
   const [isDigitacaoModalOpen, setIsDigitacaoModalOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -36,7 +36,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     setSuccessMessage(null)
     setActiveResult(null)
     setActiveFileName('')
-    setActiveViewMode('desmembres')
+    setActiveViewMode('confronto')
 
     try {
       const result = await parseMrsExcelData(await file.arrayBuffer(), file.name)
@@ -77,7 +77,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
     setActiveFileName('')
     setErrorMessage(null)
     setSuccessMessage(null)
-    setActiveViewMode('desmembres')
+    setActiveViewMode('confronto')
   }
 
   return (
@@ -119,6 +119,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
       {successMessage && <div className="flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300"><CheckSquare className="h-4 w-4" />{successMessage}</div>}
       {activeResult && (
         <>
+        
           <div className="grid gap-3 sm:grid-cols-3">
             <Card><CardContent className="p-4"><p className="text-xs text-zinc-500">Arquivo</p><p className="mt-1 truncate text-sm font-semibold">{activeFileName}</p></CardContent></Card>
             <Card><CardContent className="p-4"><p className="text-xs text-zinc-500">Vagões únicos</p><p className="mt-1 text-xl font-bold text-emerald-700">{activeResult.totalUniqueWagons}</p></CardContent></Card>
@@ -127,9 +128,7 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
 
           <div className="flex items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
             <div className="flex items-center gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-800/80">
-              <Button size="sm" variant={activeViewMode === 'desmembres' ? 'default' : 'ghost'} onClick={() => setActiveViewMode('desmembres')}>
-                Desmembres MRS
-              </Button>
+      
               <Button size="sm" variant={activeViewMode === 'confronto' ? 'default' : 'ghost'} onClick={() => setActiveViewMode('confronto')}>
                 <Scale className="mr-2 h-4 w-4" />Confronto Sobre Rodas
               </Button>
@@ -142,22 +141,25 @@ export const MrsConverterTab: React.FC<MrsConverterTabProps> = ({ onNotify, load
             </Button>
           </div>
 
-          {activeViewMode === 'confronto' ? (
-            <ConfrontoSobreRodasView
-              resumoItems={mrsResumoItems}
-              sourceLabel="Resumo MRS"
-              trainName={activeFileName.replace(/\.[^.]+$/, '')}
-              prefixo="MRS"
-              outputFileName={activeResult.outputFileName}
-              onNotify={onNotify}
-            />
-          )}
+        {activeViewMode === 'confronto' && (
+  <ConfrontoSobreRodasView
+  resumoItems={mrsResumoItems}
+  sourceLabel="Resumo MRS"
+  trainName={activeFileName.replace(/\.[^.]+$/, '')}
+  prefixo="MRS"
+  outputFileName={activeResult.outputFileName}
+  onNotify={onNotify}
+/>
 
+)}
           <PlanilhaDigitacaoModal
             open={isDigitacaoModalOpen}
             onClose={() => setIsDigitacaoModalOpen(false)}
             rows={mapMrsToDigitacaoRows(activeResult, loadedFiles)}
-            baseFileName={activeFileName.replace(/\.[^.]+$/, '') || activeResult.outputFileName}
+            baseFileName={
+              activeFileName.replace(/\.[^.]+$/, '') ||
+              activeResult.outputFileName
+            }
             sourceLabel="Resumo MRS"
             loadedNotes={loadedFiles}
             onNotify={onNotify}
