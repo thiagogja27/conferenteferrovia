@@ -1635,8 +1635,8 @@ export function XMLConverter() {
           dataEmissao = `01/${aamm.substring(2, 4)}/20${aamm.substring(0, 2)}`;
         }
 
-        // Peso fiscal da CCT vem da quantidade da mercadoria na DANFE (função unificada)
-        const pesoFiscal = extrairPesoFiscalDaNota(file);
+        // O CCT recebe o peso fiscal em kg: converter o valor extraído para a escala usada pela planilha.
+        const pesoFiscal = Math.round(extrairPesoFiscalDaNota(file) * 1000);
 
         // Garantir inclusão sem duplicatas (prioriza a entrada com peso > 0)
         if (!uniqueCctMap.has(dedupKey)) {
