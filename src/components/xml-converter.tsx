@@ -1554,10 +1554,27 @@ export function XMLConverter() {
       return;
     }
 
+    const cctFiles = successfulFiles.filter((file) => {
+      const issuerName = [file.nfeData?.emitente?.nome, file.parsedData?.emitNome]
+        .filter((value): value is string => typeof value === 'string')
+        .join(' ');
+      const issuerCnpj = [file.nfeData?.emitente?.cnpj, file.parsedData?.emitCNPJ]
+        .filter((value): value is string => typeof value === 'string')
+        .join(' ')
+        .replace(/\D/g, '');
+
+      return !/CARGILL/i.test(issuerName) && !issuerCnpj.startsWith('60498706');
+    });
+
+    if (cctFiles.length === 0) {
+      alert("As notas processadas são da Cargill e não serão incluídas na exportação CCT.");
+      return;
+    }
+
     setIsExportingCCT(true);
     try {
       let currentAuditMap = { ...aiAuditMap };
-      const pdfFiles = successfulFiles.filter(
+      const pdfFiles = cctFiles.filter(
         (f) => f.isPdf || f.fileType === 'pdf' || f.fileName.toLowerCase().endsWith('.pdf') || !f.xmlContent?.startsWith('<?xml')
       );
 
@@ -1590,7 +1607,7 @@ export function XMLConverter() {
       // Deduplicação sem duplicatas baseada na Chave de Acesso
       const uniqueCctMap = new Map<string, { chave: string; dataEmissao: string; pesoFiscal: number }>();
 
-      for (const file of successfulFiles) {
+      for (const file of cctFiles) {
         const nfe = file.nfeData;
         const parsed = file.parsedData;
         if (!nfe && !parsed) continue;
@@ -1687,7 +1704,7 @@ export function XMLConverter() {
         'export_excel',
         'Exportação de Planilha CCT',
         `Exportou planilha CCT contendo ${uniqueCctMap.size} nota(s) consolidada(s) sem duplicatas.`,
-        { uniqueCount: uniqueCctMap.size, totalFiles: successfulFiles.length }
+        { uniqueCount: uniqueCctMap.size, totalFiles: cctFiles.length }
       );
     } catch (err: any) {
       console.error('Erro na exportação para CCT:', err);
