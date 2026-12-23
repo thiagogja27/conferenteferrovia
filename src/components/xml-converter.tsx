@@ -1635,8 +1635,11 @@ export function XMLConverter() {
           dataEmissao = `01/${aamm.substring(2, 4)}/20${aamm.substring(0, 2)}`;
         }
 
-        // O CCT recebe o peso fiscal em kg: converter o valor extraído para a escala usada pela planilha.
-        const pesoFiscal = Math.round(extrairPesoFiscalDaNota(file) * 1000);
+        // Valores fracionários estão em toneladas e devem ser convertidos para kg; inteiros já estão em kg.
+        const pesoFiscalExtraido = extrairPesoFiscalDaNota(file);
+        const pesoFiscal = Number.isInteger(pesoFiscalExtraido)
+          ? pesoFiscalExtraido
+          : Math.round(pesoFiscalExtraido * 1000);
 
         // Garantir inclusão sem duplicatas (prioriza a entrada com peso > 0)
         if (!uniqueCctMap.has(dedupKey)) {
