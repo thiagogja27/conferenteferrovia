@@ -1351,17 +1351,124 @@ export function subscribeCadastrosChanges(callback: () => void): () => void {
 // -------------------------------------------------------------
 
 /**
+ * Raízes de CNPJ de transportadoras que nunca podem ser confundidas com o Destinatário da nota.
+ */
+export const CARRIER_CNPJ_ROOTS = [
+  '02387241',
+  '10991380',
+  '49964752',
+  '13370835',
+  '52618139',
+  '04286197',
+  '04721589',
+  '00414545',
+]
+
+export function isCarrierCnpjRoot(rawCnpj?: string): boolean {
+  const digits = cleanDigits(rawCnpj)
+  return Boolean(digits) && CARRIER_CNPJ_ROOTS.some((root) => digits.startsWith(root))
+}
+
+export interface DestinatarioLookupOptions {
+  emitenteCnpj?: string
+  excludeCnpjs?: Iterable<string>
+}
+
+export interface DestinatarioCadastroMatch {
+  nome: string
+  cnpj: string
+  matchedBy: 'cnpj' | 'cnpj-no-texto' | 'nome'
+}
+
+function getRegisteredCnpjs(dest: CadastroDestinatario): string[] {
+  return [dest.cnpjPrincipal, ...(dest.cnpjsAdicionais || [])].map(cleanDigits).filter(Boolean)
+}
+
+function extractCnpjCandidatesFromText(text?: string): Set<string> {
+  const candidates = new Set<string>()
+  if (!text) return candidates
+
+  // Chaves de acesso (44 dígitos, colados ou em grupos de 4) carregam o CNPJ do emitente
+  // e não podem ser lidas como CNPJ de destinatário.
+  const textWithoutKeys = text
+    .replace(/\b(?:\d{4}[\s.-]?){10}\d{4}\b/g, ' ')
+    .replace(/\b\d{44}\b/g, ' ')
+
+  const matches = textWithoutKeys.match(
+    /(?<!\d)\d{2}[\s./-]*\d{3}[\s./-]*\d{3}[\s./-]*\d{4}[\s./-]*\d{2}(?!\d)/g
+  )
+  if (!matches) return candidates
+
+  for (const match of matches) {
+    const digits = cleanDigits(match)
+    if (digits.length === 14) candidates.add(digits)
+  }
+
+  return candidates
+}
+
+/**
+ * Camada de recuperação: procura no texto da nota algum CNPJ que JÁ esteja cadastrado
+ * como Destinatário (principal, filiais ou raízes cadastradas), ignorando emitente,
+ * transportadoras e CNPJs explicitamente excluídos (ex.: locais de retirada/entrega).
+ */
+export function findDestinatarioByCnpjInText(
+  text: string | undefined,
+  options: DestinatarioLookupOptions = {}
+): { nome: string; cnpj: string } | null {
+  const candidates = extractCnpjCandidatesFromText(text)
+  if (candidates.size === 0) return null
+
+  const excluded = new Set<string>()
+  const emitenteDigits = cleanDigits(options.emitenteCnpj)
+  if (emitenteDigits.length === 14) {
+    excluded.add(emitenteDigits)
+    excluded.add(emitenteDigits.slice(0, 8))
+  }
+  for (const value of options.excludeCnpjs || []) {
+    const digits = cleanDigits(value)
+    if (digits.length === 14) excluded.add(digits)
+  }
+
+  const validCandidates = Array.from(candidates).filter(
+    (candidate) =>
+      !excluded.has(candidate) &&
+      !excluded.has(candidate.slice(0, 8)) &&
+      !isCarrierCnpjRoot(candidate)
+  )
+  if (validCandidates.length === 0) return null
+
+  const allDest = getAllDestinatarios().filter((dest) => dest.ativo !== false)
+
+  for (const dest of allDest) {
+    const registered = getRegisteredCnpjs(dest)
+    const exactMatch = validCandidates.find((candidate) => registered.includes(candidate))
+    if (exactMatch) return { nome: dest.nome, cnpj: exactMatch }
+  }
+
+  for (const dest of allDest) {
+    const registered = getRegisteredCnpjs(dest)
+    const rootMatch = validCandidates.find((candidate) => registered.includes(candidate.slice(0, 8)))
+    if (rootMatch) return { nome: dest.nome, cnpj: rootMatch }
+  }
+
+  return null
+}
+
+/**
  * Busca por correspondência de Destinatário nos cadastros (Personalizados + Padrão).
  * 
  * Verifica por:
  * 1. CNPJ Principal (14 dígitos ou 8 dígitos de raiz)
  * 2. CNPJs adicionais/filiais
- * 3. Nome ou Aliases presentes no nome extraído ou no texto completo (infCpl)
+ * 3. CNPJs cadastrados presentes no texto da nota (excluindo emitente, transportadoras e exclusões)
+ * 4. Nome ou Aliases presentes no nome extraído
  */
 export function matchDestinatarioFromTextOrCnpj(
   rawNome?: string,
   rawCnpj?: string,
-  _fullText?: string
+  fullText?: string,
+  options: DestinatarioLookupOptions = {}
 ): string | null {
   const allDest = getAllDestinatarios().filter((d) => d.ativo !== false)
   const cnpjClean = cleanDigits(rawCnpj)
@@ -1370,8 +1477,12 @@ export function matchDestinatarioFromTextOrCnpj(
   if (cnpjClean) {
     const cnpjMatch = findDestinatarioByCnpj(allDest, cnpjClean)
     if (cnpjMatch) return cnpjMatch.nome
-    if (cnpjClean.length === 14) return null
   }
+
+  const textMatch = fullText ? findDestinatarioByCnpjInText(fullText, options) : null
+  if (textMatch) return textMatch.nome
+
+  if (cnpjClean.length === 14) return null
 
   const nameMatches = allDest.flatMap((dest) => {
     const candidates = [dest.nome, ...(dest.aliases || [])]
@@ -1387,16 +1498,23 @@ export function matchDestinatarioFromTextOrCnpj(
 
 export function resolveDestinatarioCadastro(
   rawNome?: string,
-  rawCnpj?: string
-): { nome: string; cnpj: string } | null {
+  rawCnpj?: string,
+  options: DestinatarioLookupOptions & { fullText?: string } = {}
+): DestinatarioCadastroMatch | null {
   const allDest = getAllDestinatarios().filter((dest) => dest.ativo !== false)
   const cnpjClean = cleanDigits(rawCnpj)
 
   if (cnpjClean) {
     const cnpjMatch = findDestinatarioByCnpj(allDest, cnpjClean)
-    if (cnpjMatch) return { nome: cnpjMatch.nome, cnpj: cnpjClean }
-    return null
+    if (cnpjMatch) return { nome: cnpjMatch.nome, cnpj: cnpjClean, matchedBy: 'cnpj' }
   }
+
+  if (options.fullText) {
+    const textMatch = findDestinatarioByCnpjInText(options.fullText, options)
+    if (textMatch) return { ...textMatch, matchedBy: 'cnpj-no-texto' }
+  }
+
+  if (cnpjClean) return null
 
   const targetName = normalizeSearch(rawNome)
   if (!targetName) return null
@@ -1415,6 +1533,7 @@ export function resolveDestinatarioCadastro(
   return {
     nome: match.dest.nome,
     cnpj: cleanDigits(match.dest.cnpjPrincipal) || '',
+    matchedBy: 'nome',
   }
 }
 
@@ -1422,19 +1541,16 @@ function findDestinatarioByCnpj(
   destinatarios: CadastroDestinatario[],
   cnpj: string
 ): CadastroDestinatario | null {
-  const registeredCnpjs = (dest: CadastroDestinatario) =>
-    [dest.cnpjPrincipal, ...(dest.cnpjsAdicionais || [])].map(cleanDigits).filter(Boolean)
-
-  const exactMatch = destinatarios.find((dest) => registeredCnpjs(dest).includes(cnpj))
+  const exactMatch = destinatarios.find((dest) => getRegisteredCnpjs(dest).includes(cnpj))
   if (exactMatch) return exactMatch
 
   if (cnpj.length === 14) {
     const root = cnpj.slice(0, 8)
-    return destinatarios.find((dest) => registeredCnpjs(dest).includes(root)) || null
+    return destinatarios.find((dest) => getRegisteredCnpjs(dest).includes(root)) || null
   }
 
   if (cnpj.length === 8) {
-    return destinatarios.find((dest) => registeredCnpjs(dest).some(
+    return destinatarios.find((dest) => getRegisteredCnpjs(dest).some(
       (registeredCnpj) => registeredCnpj.length === 14 && registeredCnpj.startsWith(cnpj)
     )) || null
   }

@@ -3,6 +3,10 @@ import {
   resolveDestinatarioCadastro,
   resolveSavedNoteDestinatario,
 } from './cadastros-logisticos-service'
+import {
+  DEST_LABEL_CNPJ_NAO_CADASTRADO,
+  DEST_LABEL_NAO_ENCONTRADO_NA_NOTA,
+} from './destinatario-utils'
 import type { NFEData } from './nfe-parser'
 import {
   generateNFeXML,
@@ -36,33 +40,63 @@ export async function prioritizeSavedRecipient<T extends {
 
   await ensureRemoteCadastrosLoaded()
 
+  const cadastroRecipient = resolveDestinatarioCadastro(
+    parsedData.destNome,
+    parsedData.destCNPJ,
+    {
+      fullText: parsedData.rawSnippet,
+      emitenteCnpj: parsedData.emitCNPJ,
+    }
+  )
+
   const recipient =
-    resolveDestinatarioCadastro(parsedData.destNome, parsedData.destCNPJ) ||
+    cadastroRecipient ||
     (await resolveSavedNoteDestinatario(
       parsedData.destNome,
       parsedData.destCNPJ,
       parsedData.rawSnippet
     ))
 
-  const hasExtractedCnpj = Boolean(
-    parsedData.destCNPJ && parsedData.destCNPJ.replace(/\D/g, '').length === 14
+  const extractedCnpjDigits = (parsedData.destCNPJ || '').replace(/\D/g, '')
+  const emitCnpjDigits = (parsedData.emitCNPJ || '').replace(/\D/g, '')
+  const hasExtractedCnpj = extractedCnpjDigits.length === 14
+  const isSameEntityAsEmitter = Boolean(
+    hasExtractedCnpj &&
+      emitCnpjDigits.length === 14 &&
+      (extractedCnpjDigits === emitCnpjDigits ||
+        extractedCnpjDigits.slice(0, 8) === emitCnpjDigits.slice(0, 8))
   )
 
-  const updatedData = recipient
-    ? {
-        ...parsedData,
-        destNome: recipient.nome || parsedData.destNome,
-        destCNPJ: hasExtractedCnpj
-          ? formatCNPJStr(parsedData.destCNPJ)
-          : recipient.cnpj
-          ? formatCNPJStr(recipient.cnpj)
-          : '',
-      }
-    : {
-        ...parsedData,
-        destNome: parsedData.destNome || 'Não informado',
-        destCNPJ: parsedData.destCNPJ || '',
-      }
+  let updatedData: ParsedNFeData
+  if (recipient) {
+    const matchedInNoteText = cadastroRecipient?.matchedBy === 'cnpj-no-texto'
+    updatedData = {
+      ...parsedData,
+      destNome: recipient.nome || parsedData.destNome,
+      destCNPJ: matchedInNoteText
+        ? formatCNPJStr(cadastroRecipient!.cnpj)
+        : hasExtractedCnpj
+        ? formatCNPJStr(parsedData.destCNPJ)
+        : recipient.cnpj
+        ? formatCNPJStr(recipient.cnpj)
+        : '',
+    }
+  } else if (isSameEntityAsEmitter) {
+    // Remessa/transferência em que o próprio emitente é o destinatário: mantém os dados da nota
+    updatedData = { ...parsedData }
+  } else if (hasExtractedCnpj) {
+    updatedData = {
+      ...parsedData,
+      destNome: DEST_LABEL_CNPJ_NAO_CADASTRADO,
+      destCNPJ: formatCNPJStr(parsedData.destCNPJ),
+    }
+  } else {
+    updatedData = {
+      ...parsedData,
+      destNome: DEST_LABEL_NAO_ENCONTRADO_NA_NOTA,
+      destCNPJ: '',
+    }
+  }
 
   return {
     ...item,

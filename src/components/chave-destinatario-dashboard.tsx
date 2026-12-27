@@ -57,6 +57,7 @@ import {
   extractCNPJFilial,
   isCarrierCnpj,
   isInvalidRecipientName,
+  isDestinatarioSemCadastroLabel,
 } from '@/lib/destinatario-utils'
 
 export interface ChaveDestinatarioItem {
@@ -167,7 +168,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName }: ChaveDest
       // Destinatário
       const rawDestNome =
         [recoveredParsed?.destNome, nfe?.destinatario?.nome, parsed?.destNome].find(
-          (name) => name && !isInvalidRecipientName(name),
+          (name) => name && (!isInvalidRecipientName(name) || isDestinatarioSemCadastroLabel(name)),
         ) || ''
 
       let rawDestCnpj =
@@ -192,7 +193,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName }: ChaveDest
         destNome = emitNome && emitNome !== 'Não informado' ? emitNome.toUpperCase() : 'Não informado'
       }
 
-      if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' || destNome === 'CNPJ NÃO CADASTRADO') && rawDestCnpj) {
+      if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' || isDestinatarioSemCadastroLabel(destNome)) && rawDestCnpj) {
         const cad = resolveDestinatarioCadastro(undefined, rawDestCnpj)
         if (cad?.nome) destNome = cad.nome
       }

@@ -9,6 +9,7 @@ import {
   sanitizeDestinatarioNome,
   formatCNPJ,
   extractCNPJFilial,
+  isDestinatarioSemCadastroLabel,
 } from '@/lib/destinatario-utils'
 import {
   extractVagoesFromDocument,
@@ -435,6 +436,7 @@ export function buildConferenceDashboardSnapshot(
       transbordo === 'Não Informado' ||
       destNome === 'Não informado' ||
       destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
+      isDestinatarioSemCadastroLabel(destNome) ||
       destNome.startsWith('DESTINATÁRIO (')
 
     if (terminal === 'Não Informado') missingTerminalCount++
@@ -442,6 +444,7 @@ export function buildConferenceDashboardSnapshot(
     if (
       destNome === 'Não informado' ||
       destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
+      isDestinatarioSemCadastroLabel(destNome) ||
       destNome.startsWith('DESTINATÁRIO (')
     ) {
       missingDestinatarioCount++
@@ -576,6 +579,7 @@ export function buildConferenceDashboardSnapshot(
         destNome === 'Não Informado' ||
         destNome === 'Não informado' ||
         destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
+        isDestinatarioSemCadastroLabel(destNome) ||
         destNome.startsWith('DESTINATÁRIO (')
 
       let displayName = destNome

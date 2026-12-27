@@ -758,7 +758,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     }
 
     // Limpar e sanitizar nome inicial capturado
-    destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw);
+    destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
   }
 
   // 2.5 Buscar CNPJ e Razão Social em layout invertido (onde valores aparecem antes dos rótulos NOME / RAZÃO SOCIAL ou 0-Emitente/1-Destinatário)
@@ -770,7 +770,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       const candidateCnpj = precedingMatch[1].replace(/\D/g, '');
       const candidateNome = precedingMatch[2].trim().replace(/[:=\-.,;]+$/, '').trim();
       if (!isInvalidRecipientName(candidateNome) && (!destNome || isInvalidRecipientName(destNome))) {
-        destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw);
+        destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
       }
       if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && !excludedRecipientCnpjs.has(candidateCnpj)) {
         destCNPJ = candidateCnpj;
@@ -785,7 +785,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
         const candidateNome = precedingRevMatch[1].trim().replace(/[:=\-.,;]+$/, '').trim();
         const candidateCnpj = precedingRevMatch[2].replace(/\D/g, '');
         if (!isInvalidRecipientName(candidateNome) && (!destNome || isInvalidRecipientName(destNome))) {
-          destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw);
+          destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
         }
         if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && !excludedRecipientCnpjs.has(candidateCnpj)) {
           destCNPJ = candidateCnpj;
@@ -874,7 +874,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   }
 
   // Sanitização final com fallback do emitente garantido apenas quando não há destinatário
-  destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw);
+  destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
 
   if ((!destNome || destNome === 'Não informado') && emitNome) {
     destNome = emitNome.toUpperCase();

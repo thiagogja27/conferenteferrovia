@@ -19,6 +19,7 @@ import {
   formatCNPJ,
   extractCNPJFilial,
   isCarrierCnpj,
+  isDestinatarioSemCadastroLabel,
 } from "@/lib/destinatario-utils"
 import {
   getDestinatarioContractByCnpj,
@@ -194,7 +195,7 @@ export function getNoteDetails(
 
   // Se o destinatário ainda estiver não informado ou não identificado, resolver pelo CNPJ via cadastros
   if (
-    (!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO" || destNome === "CNPJ NÃO CADASTRADO") &&
+    (!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO" || isDestinatarioSemCadastroLabel(destNome)) &&
     destCNPJ
   ) {
     const cad = resolveDestinatarioCadastro(undefined, destCNPJ)
@@ -349,6 +350,7 @@ export function getNoteDetails(
     transbordo === "Não Informado" ||
     destNome === "Não informado" ||
     destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+    isDestinatarioSemCadastroLabel(destNome) ||
     destNome.startsWith("DESTINATÁRIO (")
 
   return {
@@ -524,6 +526,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
       if (
         details.destNome === "Não informado" ||
         details.destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+        isDestinatarioSemCadastroLabel(details.destNome) ||
         details.destNome.startsWith("DESTINATÁRIO (")
       ) {
         missingDestinatarioCount++
@@ -679,6 +682,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
           destNome === "Não Informado" ||
           destNome === "Não informado" ||
           destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+          isDestinatarioSemCadastroLabel(destNome) ||
           destNome.startsWith("DESTINATÁRIO (")
 
         let displayName = destNome
@@ -735,6 +739,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
             name === "Não Informado" ||
             name === "Não informado" ||
             name === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+            isDestinatarioSemCadastroLabel(name) ||
             name.startsWith("DESTINATÁRIO ("),
         }))
         .sort((a, b) => b.value - a.value)
@@ -1942,7 +1947,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
                         </span>
                         <p
                           className={`font-medium truncate ${
-                            note.destNome === "Não informado" || note.destNome === "DESTINATÁRIO NÃO IDENTIFICADO"
+                            note.destNome === "Não informado" || note.destNome === "DESTINATÁRIO NÃO IDENTIFICADO" || isDestinatarioSemCadastroLabel(note.destNome)
                               ? "text-amber-600 dark:text-amber-400 font-bold"
                               : "text-zinc-800 dark:text-zinc-200"
                           }`}
