@@ -16,6 +16,19 @@ function normalizeVerticalRecipientLabels(text: string): string {
     .replace(/(^|[\n\r])[ \t]*(?:R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E|E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R)[ \t]*(?=[\n\r]|$)/gi, '$1REMETENTE');
 }
 
+// Em DANFEs cujo quadro DESTINATÁRIO/REMETENTE é extraído com os valores antes do rótulo
+// (ex.: layout NT 2025), os dados do destinatário ficam no trecho imediatamente anterior ao título.
+function getRecipientValuesBeforeLabel(text: string, labelIndex: number): string {
+  const windowStart = Math.max(0, labelIndex - 1400)
+  const windowText = text.slice(windowStart, labelIndex)
+  const boundaryRegex = /(?:NATUREZA\s+DA\s+OPERA[ÇC][ÃA]O|PROTOCOLO\s+DE\s+AUTORIZA[ÇC][ÃA]O(?:\s+DE\s+USO)?|C[ÁA]LCULO\s+DO\s+IMPOSTO|CHAVE\s+DE\s+ACESSO|DADOS\s+ADICIONAIS|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|---\s*PAGINA\s*---)/gi
+  let cutIndex = 0
+  for (const match of windowText.matchAll(boundaryRegex)) {
+    cutIndex = Math.max(cutIndex, (match.index ?? 0) + match[0].length)
+  }
+  return windowText.slice(cutIndex)
+}
+
 export interface ParsedNFeData {
   chave: string;
   nNF: string;
@@ -514,6 +527,31 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   const dadosAdicionaisIdx = text.search(/(?:INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|INFORMAC[ÕO]ES\s+COMPLEMENTARES|INFORMACOES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|INF\.\s*CONTRIBUINTE)/i);
   const textFiscal = dadosAdicionaisIdx > 0 ? text.substring(0, dadosAdicionaisIdx) : text;
 
+  // CNPJs que NUNCA podem ser usados como Destinatário: transportador/volumes e locais de retirada/entrega
+  const excludedRecipientCnpjs = new Set<string>();
+  const collectExcludedCnpjs = (segment: string) => {
+    const found = segment.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [];
+    found.forEach((value) => {
+      const digits = value.replace(/\D/g, '');
+      if (digits.length === 14 && digits !== emitCNPJRaw) excludedRecipientCnpjs.add(digits);
+    });
+  };
+
+  // Identificar explicitamente CNPJs de LOCAL DE RETIRADA e LOCAL DE ENTREGA para NUNCA confundi-los com o Destinatário da NF-e
+  let retiradaCNPJ = '';
+  const retMatch = textFiscal.match(/(?:INF\.?\s*(?:DO\s*)?LOCAL\s*(?:DE\s*)?RETIRADA|LOCAL\s*DE\s*RETIRADA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
+  if (retMatch) {
+    retiradaCNPJ = retMatch[1].replace(/\D/g, '');
+    excludedRecipientCnpjs.add(retiradaCNPJ);
+  }
+
+  let entregaCNPJ = '';
+  const entMatch = textFiscal.match(/(?:INF\.?\s*(?:DO\s*)?LOCAL\s*(?:DE\s*)?ENTREGA|LOCAL\s*DE\s*ENTREGA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
+  if (entMatch) {
+    entregaCNPJ = entMatch[1].replace(/\D/g, '');
+    excludedRecipientCnpjs.add(entregaCNPJ);
+  }
+
   // Bloco de transportador para identificar e ignorar o CNPJ da transportadora
   let transpBlockCNPJ = '';
   const transpAdjacentMatch = textFiscal.match(/(?:TRANSPORTES?|LOGISTICA|CARGAS?)[\s\S]{0,80}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14})/i);
@@ -521,34 +559,35 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     const candidateTransp = transpAdjacentMatch[1].replace(/\D/g, '');
     if (candidateTransp !== emitCNPJRaw) {
       transpBlockCNPJ = candidateTransp;
+      excludedRecipientCnpjs.add(candidateTransp);
     }
   }
 
-  if (!transpBlockCNPJ) {
-    const transpBlockMatch = textFiscal.match(/(?:TRANSPORTADOR\s*\/?\s*VOLUMES\s+TRANSPORTADOS|TRANSPORTADOR|DADOS\s+DO\s+TRANSPORTE)([\s\S]{1,600})/i);
-    if (transpBlockMatch) {
-      const allCnpjs = transpBlockMatch[1].match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [];
-      for (const m of allCnpjs) {
-        const candidateTransp = m.replace(/\D/g, '');
-        if (candidateTransp !== emitCNPJRaw) {
-          transpBlockCNPJ = candidateTransp;
-          break;
-        }
-      }
+  const transpHeading = textFiscal.match(
+    /(?:TRANSPORTADOR\s*\/?\s*VOLUMES\s+TRANSPORTADOS|TRANSPORTADOR\s*\/\s*VOLUMES|DADOS\s+DO\s+TRANSPORTE|TRANS\s*\/\s*VOLUMES\s+TRANSPORTADOS)/i
+  );
+  if (transpHeading && transpHeading.index !== undefined) {
+    const headingStart = transpHeading.index;
+    const headingEnd = headingStart + transpHeading[0].length;
+    // Layout padrão: valores do transportador vêm depois do título
+    const afterHeading = textFiscal.slice(headingStart, headingEnd + 600);
+    // Ordem de extração invertida: os valores do quadro de volumes/transporte podem vir antes do título.
+    // Só considera o trecho anterior quando ele de fato pertence ao quadro (marcadores de volumes/transporte).
+    const beforeHeadingWindow = textFiscal.slice(Math.max(0, headingStart - 700), headingStart);
+    const boxStart = beforeHeadingWindow.search(/QUANTIDADE\s+\d|ESP[EÉ]CIE\s+(?:Granel|GRANEL)|PLACA\s+DO\s+VE[IÍ]CULO|C[ÓO]DIGO\s+ANTT/i);
+    const beforeHeading = boxStart >= 0 ? beforeHeadingWindow.slice(boxStart) : '';
+
+    collectExcludedCnpjs(afterHeading);
+    collectExcludedCnpjs(beforeHeading);
+
+    if (!transpBlockCNPJ) {
+      const transportBoxCnpjs = [beforeHeading, afterHeading]
+        .flatMap((segment) => segment.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [])
+        .map((value) => value.replace(/\D/g, ''))
+        .filter((digits) => digits.length === 14 && digits !== emitCNPJRaw && digits !== retiradaCNPJ && digits !== entregaCNPJ);
+      transpBlockCNPJ = transportBoxCnpjs[0] || '';
+      if (transpBlockCNPJ) excludedRecipientCnpjs.add(transpBlockCNPJ);
     }
-  }
-
-  // Identificar explicitamente CNPJs de LOCAL DE RETIRADA e LOCAL DE ENTREGA para NUNCA confundi-los com o Destinatário da NF-e
-  let retiradaCNPJ = '';
-  const retMatch = textFiscal.match(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*RETIRADA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
-  if (retMatch) {
-    retiradaCNPJ = retMatch[1].replace(/\D/g, '');
-  }
-
-  let entregaCNPJ = '';
-  const entMatch = textFiscal.match(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*ENTREGA|LOCAL\s*DE\s*ENTREGA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
-  if (entMatch) {
-    entregaCNPJ = entMatch[1].replace(/\D/g, '');
   }
 
   // Se houver canhoto de recibo no início do texto ("RECEBEMOS DE ..."), evitar que a palavra "DESTINATÁRIO:" no canhoto seja confundida com a seção oficial
@@ -573,7 +612,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   if (destBlockMatch) {
     const rawBlock = destBlockMatch[1];
     // Delimitar com rigor o bloco do destinatário antes de qualquer outra seção da DANFE
-    const endBlockIdx = rawBlock.search(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*RETIRADA|INF\.?\s*DO\s*LOCAL\s*DE\s*ENTREGA|LOCAL\s*DE\s*ENTREGA|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|TRANSPORTADOR|DADOS\s+DO\s+TRANSPORTE|VOLUMES\s+TRANSPORTADOS|C[ÁA]LCULO\s+DO\s+IMPOSTO|CALCULO\s+DO\s+IMPOSTO|\bREMETENTE\b|\bRECEBEDOR\b|DADOS\s+DO\s+PRODUTO)/i);
+    const endBlockIdx = rawBlock.search(/(?:INF\.?\s*(?:DO\s*)?LOCAL\s*(?:DE\s*)?(?:RETIRADA|ENTREGA)|LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*ENTREGA|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|TRANSPORTADOR|TRANS\s*\/?\s*VOLUMES|DADOS\s+DO\s+TRANSPORTE|VOLUMES\s+TRANSPORTADOS|C[ÁA]LCULO\s+DO\s+IMPOSTO|CALCULO\s+DO\s+IMPOSTO|VALOR\s+TOTAL\s+D[OA]\s+NOTA|VALOR\s+TOTAL\s+DOS\s+PRODUTOS|\bREMETENTE\b|\bRECEBEDOR\b|DADOS\s+DO\s+PRODUTO)/i);
     const block = endBlockIdx > 0 ? rawBlock.substring(0, endBlockIdx) : rawBlock;
 
     // Extrair Inscrição Estadual específica do destinatário no bloco
@@ -635,7 +674,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       const candidate = labelledIdentity[1].replace(/\D/g, '');
       if ((candidate.length === 14 || (labelledIdentity === labelledCpf && candidate.length === 11)) &&
           candidate !== destIE && candidate !== emitIE && candidate !== '12' &&
-          !isCarrierCnpj(candidate) && candidate !== transpBlockCNPJ && candidate !== retiradaCNPJ && candidate !== entregaCNPJ) {
+          !isCarrierCnpj(candidate) && !excludedRecipientCnpjs.has(candidate)) {
         destCNPJ = candidate;
       }
     }
@@ -648,7 +687,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       for (const m of formattedCnpjs) {
         const candidate = m.replace(/\D/g, '');
         if (!isCarrierCnpj(candidate) && candidate !== emitIE && candidate !== destIE &&
-            candidate !== transpBlockCNPJ && candidate !== retiradaCNPJ && candidate !== entregaCNPJ) {
+            !excludedRecipientCnpjs.has(candidate)) {
           destCNPJ = candidate;
           break;
         }
@@ -669,9 +708,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
             candidate !== emitIE &&
             candidate !== destIE &&
             !isCarrierCnpj(candidate) &&
-            candidate !== transpBlockCNPJ &&
-            candidate !== retiradaCNPJ &&
-            candidate !== entregaCNPJ
+            !excludedRecipientCnpjs.has(candidate)
           ) {
             validCandidates.push(candidate);
           }
@@ -692,6 +729,34 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       destCNPJ = '';
     }
 
+    // 5. Layout invertido (ex.: DANFEs NT 2025): os valores do quadro DESTINATÁRIO/REMETENTE são
+    // extraídos antes do rótulo, e após o rótulo ficam apenas os demais rótulos do quadro.
+    // Nesse cenário o CNPJ do destinatário está no trecho imediatamente anterior ao título.
+    if (!destCNPJ && destBlockMatch.index !== undefined) {
+      const beforeLabel = getRecipientValuesBeforeLabel(recipientTextForMatching, destBlockMatch.index);
+      const beforeCnpjs = (beforeLabel.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [])
+        .map((value) => value.replace(/\D/g, ''))
+        .filter(
+          (candidate) =>
+            candidate.length === 14 &&
+            candidate !== emitIE &&
+            candidate !== destIE &&
+            !isCarrierCnpj(candidate) &&
+            !excludedRecipientCnpjs.has(candidate)
+        );
+      const nearestCnpj = beforeCnpjs[beforeCnpjs.length - 1] || '';
+
+      if (nearestCnpj) {
+        destCNPJ = nearestCnpj;
+        const beforeIEMatch = beforeLabel.match(
+          /(?:INSCRIÇÃO\s*ESTADUAL|INSCRICAO\s*ESTADUAL|INSC\.?\s*ESTADUAL|I\.E\.|IE)[^\d]{1,15}(\d{8,15})/i
+        );
+        if (!destIE && beforeIEMatch) destIE = beforeIEMatch[1].trim();
+        const resolvedBefore = resolveDestinatarioCadastro(undefined, destCNPJ);
+        if (resolvedBefore?.nome) destNome = resolvedBefore.nome;
+      }
+    }
+
     // Limpar e sanitizar nome inicial capturado
     destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw);
   }
@@ -707,7 +772,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       if (!isInvalidRecipientName(candidateNome) && (!destNome || isInvalidRecipientName(destNome))) {
         destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw);
       }
-      if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && candidateCnpj !== transpBlockCNPJ && candidateCnpj !== retiradaCNPJ && candidateCnpj !== entregaCNPJ) {
+      if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && !excludedRecipientCnpjs.has(candidateCnpj)) {
         destCNPJ = candidateCnpj;
       }
     }
@@ -722,7 +787,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
         if (!isInvalidRecipientName(candidateNome) && (!destNome || isInvalidRecipientName(destNome))) {
           destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw);
         }
-        if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && candidateCnpj !== transpBlockCNPJ && candidateCnpj !== retiradaCNPJ && candidateCnpj !== entregaCNPJ) {
+        if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && !excludedRecipientCnpjs.has(candidateCnpj)) {
           destCNPJ = candidateCnpj;
         }
       }
@@ -741,9 +806,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
         candidate !== destIE &&
         candidate !== emitIE &&
         !isCarrierCnpj(candidate) &&
-        candidate !== transpBlockCNPJ &&
-        candidate !== retiradaCNPJ &&
-        candidate !== entregaCNPJ
+        !excludedRecipientCnpjs.has(candidate)
       ) {
         destCNPJ = candidate;
       }
@@ -1519,6 +1582,12 @@ function extractTerminalEntrega(_text: string, infCpl?: string): string {
 
 function extractRetirada(text: string): string {
   if (!text) return '';
+  const blockMatch = text.match(
+    /INF\.?\s*LOCAL\s*(?:DE\s*)?RETIRADA[\s\S]{0,60}?NOME\s*[\/\s]*RAZ[ÃA]O\s*SOCIAL\s+([A-ZÀ-Ú][A-ZÀ-Ú0-9\s\.\-&]{2,60}?)(?=\s*(?:CNPJ|CPF|INSCRI|ENDERE|CEP|MUNIC))/i
+  );
+  if (blockMatch && blockMatch[1]) {
+    return blockMatch[1].replace(/\s+/g, ' ').trim();
+  }
   const match = text.match(/(?:LOCAL DE RETIRADA|RETIRADA EM|RETIRADA)\s*[:=-]?\s*([^;\n\r\.]+)/i);
   if (match && match[1]) {
     return match[1].trim();

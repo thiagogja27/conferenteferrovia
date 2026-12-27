@@ -39,6 +39,8 @@ export function isInvalidRecipientName(name?: string): boolean {
   if (/^[A-Z]{2}\s+\d{6,16}$/i.test(trimmed)) return true
   if (/^\d{6,16}$/.test(trimmed.replace(/\s+/g, ''))) return true
   if (/^\d{2}\.?\d{3}-?\d{3}$/.test(trimmed)) return true
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}(\s+\d{1,2}:\d{2}(:\d{2})?)?$/.test(trimmed)) return true
+  if (/^(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}$/.test(trimmed)) return true
   if (/^(?:N[ÃA]O\s+INFORMAD[OA]|SEM\s+(?:CNPJ|CPF)|DESTINAT[ÁA]RIO\s+N[ÃA]O\s+IDENTIFICAD[OA])$/i.test(trimmed)) return true
   if (
     /^(?:NOME|RAZ[ÃA]O|SOCIAL|DESTINAT|REMETENT|ENDERE|BAIRRO|MUNIC|CNPJ|CPF|CEP|INSC|UF|TELEFONE|FONE|DATA|CÁLCULO|CALCULO|VALOR|QUANTIDADE|ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO|VOLUMES|TRANSPORTADOR|FRETE|BASE|-?ENTRADA|-?SA[IÍ]DA|DOCUMENTOAUXILIAR)/i.test(
