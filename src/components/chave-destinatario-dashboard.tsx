@@ -192,7 +192,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName }: ChaveDest
         destNome = emitNome && emitNome !== 'Não informado' ? emitNome.toUpperCase() : 'Não informado'
       }
 
-      if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && rawDestCnpj) {
+      if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' || destNome === 'CNPJ NÃO CADASTRADO') && rawDestCnpj) {
         const cad = resolveDestinatarioCadastro(undefined, rawDestCnpj)
         if (cad?.nome) destNome = cad.nome
       }

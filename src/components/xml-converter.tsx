@@ -37,6 +37,7 @@ import { LoginScreen } from '@/components/login-screen'
 import { useAuth } from '@/context/auth-context'
 import { logRealtimeActivity, updatePresence, logInputedFiles } from '@/lib/firebase-realtime'
 import {
+  ensureRemoteCadastrosLoaded,
   getDestinatarioContractByCnpj,
   getDestinatarioNomenclatureByCnpj,
   getRemetenteNomenclatureByCnpj,
@@ -473,6 +474,7 @@ export function XMLConverter() {
     content: string
   ): Promise<ProcessedFile> => {
     try {
+      await ensureRemoteCadastrosLoaded()
       const data = normalizeNfeRecipient(parseNFE(content))
       return {
         fileName,
@@ -1361,17 +1363,18 @@ export function XMLConverter() {
           let destCNPJ = details.destCNPJ || file.nfeData.destinatario?.cpfCnpj || vCNPJ.destinatarioCnpjRaw || "";
           if (destCNPJ === "NÃO INFORMADO") destCNPJ = "";
 
-          let finalDestNome = (details.destNome && details.destNome !== "Não informado" && details.destNome !== "DESTINATÁRIO NÃO IDENTIFICADO")
-            ? details.destNome
-            : (file.nfeData.destinatario?.nome && file.nfeData.destinatario.nome !== "DESTINATÁRIO NÃO IDENTIFICADO" && file.nfeData.destinatario.nome !== "NÃO INFORMADO")
-            ? file.nfeData.destinatario.nome
-            : (file.parsedData?.destNome && file.parsedData.destNome !== "DESTINATÁRIO NÃO IDENTIFICADO" && file.parsedData.destNome !== "Não informado")
-            ? file.parsedData.destNome
-            : "";
+          const rawFinalDestNome = [details.destNome, file.nfeData.destinatario?.nome, file.parsedData?.destNome].find(
+            (name) => name && name !== "Não informado" && name !== "DESTINATÁRIO NÃO IDENTIFICADO" && name !== "NÃO INFORMADO"
+          ) || "";
+          let finalDestNome = rawFinalDestNome === "CNPJ NÃO CADASTRADO" ? "" : rawFinalDestNome;
 
-          if ((!finalDestNome || finalDestNome === "Não informado" || finalDestNome === "DESTINATÁRIO NÃO IDENTIFICADO") && destCNPJ) {
+          if (!finalDestNome && destCNPJ) {
             const cad = resolveDestinatarioCadastro(undefined, destCNPJ);
             if (cad?.nome) finalDestNome = cad.nome;
+          }
+
+          if (!finalDestNome && rawFinalDestNome === "CNPJ NÃO CADASTRADO") {
+            finalDestNome = rawFinalDestNome;
           }
 
           if ((!finalDestNome || finalDestNome === "Não informado" || finalDestNome === "DESTINATÁRIO NÃO IDENTIFICADO") && emitNome && emitNome !== "N/I" && emitNome !== "Não informado") {

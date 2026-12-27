@@ -1218,6 +1218,59 @@ function deleteFromFirebase(type: 'destinatarios' | 'transbordos', id: string): 
   } catch (err) {}
 }
 
+function mergeRemoteDestinatarios(remoteValue: unknown): void {
+  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) return
+  const remoteList = Object.values(remoteValue).filter(
+    (entry): entry is CadastroDestinatario =>
+      Boolean(entry && typeof entry === 'object' && (entry as CadastroDestinatario).id)
+  )
+  if (remoteList.length === 0) return
+
+  const local = loadLocalCustomDestinatarios()
+  const map = new Map<string, CadastroDestinatario>()
+  local.forEach((l) => map.set(l.id, l))
+  remoteList.forEach((r) => map.set(r.id, r))
+  const merged = Array.from(map.values())
+  if (JSON.stringify(merged) !== JSON.stringify(local)) {
+    saveLocalCustomDestinatarios(merged)
+  }
+}
+
+function mergeRemoteTransbordos(remoteValue: unknown): void {
+  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) return
+  const remoteList = Object.values(remoteValue).filter(
+    (entry): entry is CadastroTransbordo =>
+      Boolean(entry && typeof entry === 'object' && (entry as CadastroTransbordo).id)
+  )
+  if (remoteList.length === 0) return
+
+  const local = loadLocalCustomTransbordos()
+  const map = new Map<string, CadastroTransbordo>()
+  local.forEach((l) => map.set(l.id, l))
+  remoteList.forEach((r) => map.set(r.id, r))
+  const merged = Array.from(map.values())
+  if (JSON.stringify(merged) !== JSON.stringify(local)) {
+    saveLocalCustomTransbordos(merged)
+  }
+}
+
+function mergeRemoteContracts(remoteContracts: unknown): void {
+  if (!remoteContracts || typeof remoteContracts !== 'object' || Array.isArray(remoteContracts)) return
+
+  const localContracts = loadLocalDestinatarioContracts()
+  const mergedContracts = { ...localContracts }
+  Object.entries(remoteContracts).forEach(([cnpj, contract]) => {
+    if (CONTRATOS_DESTINATARIO.includes(contract as ContratoDestinatario)) {
+      mergedContracts[cleanDigits(cnpj)] = contract as ContratoDestinatario
+    } else {
+      delete mergedContracts[cleanDigits(cnpj)]
+    }
+  })
+  if (JSON.stringify(mergedContracts) !== JSON.stringify(localContracts)) {
+    saveLocalDestinatarioContracts(mergedContracts)
+  }
+}
+
 export function subscribeToRemoteCadastros(): () => void {
   try {
     const db = getDatabaseInstance()
@@ -1228,57 +1281,15 @@ export function subscribeToRemoteCadastros(): () => void {
     const contractsRef = ref(db, 'cadastros_logisticos/contratos_destinatarios')
 
     const unsubDest = onValue(destRef, (snap) => {
-      if (snap.exists()) {
-        const val = snap.val()
-        const remoteList: CadastroDestinatario[] = Object.values(val)
-        if (remoteList.length > 0) {
-          const local = loadLocalCustomDestinatarios()
-          // Mescla remote com local garantindo IDs únicos
-          const map = new Map<string, CadastroDestinatario>()
-          local.forEach((l) => map.set(l.id, l))
-          remoteList.forEach((r) => map.set(r.id, r))
-          const merged = Array.from(map.values())
-          if (JSON.stringify(merged) !== JSON.stringify(local)) {
-            saveLocalCustomDestinatarios(merged)
-          }
-        }
-      }
+      if (snap.exists()) mergeRemoteDestinatarios(snap.val())
     })
 
     const unsubTrans = onValue(transRef, (snap) => {
-      if (snap.exists()) {
-        const val = snap.val()
-        const remoteList: CadastroTransbordo[] = Object.values(val)
-        if (remoteList.length > 0) {
-          const local = loadLocalCustomTransbordos()
-          const map = new Map<string, CadastroTransbordo>()
-          local.forEach((l) => map.set(l.id, l))
-          remoteList.forEach((r) => map.set(r.id, r))
-          const merged = Array.from(map.values())
-          if (JSON.stringify(merged) !== JSON.stringify(local)) {
-            saveLocalCustomTransbordos(merged)
-          }
-        }
-      }
+      if (snap.exists()) mergeRemoteTransbordos(snap.val())
     })
 
     const unsubContracts = onValue(contractsRef, (snap) => {
-      if (!snap.exists()) return
-      const remoteContracts = snap.val()
-      if (!remoteContracts || typeof remoteContracts !== 'object' || Array.isArray(remoteContracts)) return
-
-      const localContracts = loadLocalDestinatarioContracts()
-      const mergedContracts = { ...localContracts }
-      Object.entries(remoteContracts).forEach(([cnpj, contract]) => {
-        if (CONTRATOS_DESTINATARIO.includes(contract as ContratoDestinatario)) {
-          mergedContracts[cleanDigits(cnpj)] = contract as ContratoDestinatario
-        } else {
-          delete mergedContracts[cleanDigits(cnpj)]
-        }
-      })
-      if (JSON.stringify(mergedContracts) !== JSON.stringify(localContracts)) {
-        saveLocalDestinatarioContracts(mergedContracts)
-      }
+      if (snap.exists()) mergeRemoteContracts(snap.val())
     })
 
     return () => {
@@ -1289,6 +1300,40 @@ export function subscribeToRemoteCadastros(): () => void {
   } catch (err) {
     return () => {}
   }
+}
+
+const REMOTE_CADASTROS_TTL_MS = 30_000
+let remoteCadastrosLoadedAt = 0
+let remoteCadastrosRequest: Promise<void> | null = null
+
+export async function ensureRemoteCadastrosLoaded(): Promise<void> {
+  if (typeof window === 'undefined') return
+  if (Date.now() - remoteCadastrosLoadedAt < REMOTE_CADASTROS_TTL_MS) return
+  if (remoteCadastrosRequest) return remoteCadastrosRequest
+
+  const db = getDatabaseInstance()
+  if (!db) return
+
+  remoteCadastrosRequest = (async () => {
+    try {
+      const [destSnapshot, transSnapshot, contractsSnapshot] = await Promise.all([
+        get(ref(db, 'cadastros_logisticos/destinatarios')),
+        get(ref(db, 'cadastros_logisticos/transbordos')),
+        get(ref(db, 'cadastros_logisticos/contratos_destinatarios')),
+      ])
+
+      if (destSnapshot.exists()) mergeRemoteDestinatarios(destSnapshot.val())
+      if (transSnapshot.exists()) mergeRemoteTransbordos(transSnapshot.val())
+      if (contractsSnapshot.exists()) mergeRemoteContracts(contractsSnapshot.val())
+      remoteCadastrosLoadedAt = Date.now()
+    } catch (error) {
+      console.warn('[Cadastros] Não foi possível carregar os cadastros do Firebase antes do processamento:', error)
+    } finally {
+      remoteCadastrosRequest = null
+    }
+  })()
+
+  return remoteCadastrosRequest
 }
 
 export function subscribeCadastrosChanges(callback: () => void): () => void {

@@ -193,7 +193,10 @@ export function getNoteDetails(
   }
 
   // Se o destinatário ainda estiver não informado ou não identificado, resolver pelo CNPJ via cadastros
-  if ((!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO") && destCNPJ) {
+  if (
+    (!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO" || destNome === "CNPJ NÃO CADASTRADO") &&
+    destCNPJ
+  ) {
     const cad = resolveDestinatarioCadastro(undefined, destCNPJ)
     if (cad?.nome) {
       destNome = cad.nome

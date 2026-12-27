@@ -7,6 +7,15 @@ import {
 
 const DANFE_HEADER_REGEX = /\bDANFE\b|DOCUMENTO AUXILIAR\s+(?:DA|DE)\s+(?:NOTA(?:\s+FISCAL)?|NF-?E)/i;
 
+function normalizeVerticalRecipientLabels(text: string): string {
+  return text
+    .replace(/D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O\s*[\/\-]?\s*R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E/gi, 'DESTINATÁRIO/REMETENTE')
+    .replace(/R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E\s*[\/\-]?\s*D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O/gi, 'REMETENTE/DESTINATÁRIO')
+    .replace(/E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R\s*[\/\-]?\s*O\s*I\s*R\s*[ÁA]\s*T\s*A\s*N\s*I\s*T\s*S\s*E\s*D/gi, 'DESTINATÁRIO/REMETENTE')
+    .replace(/O\s*I\s*R\s*[ÁA]\s*T\s*A\s*N\s*I\s*T\s*S\s*E\s*D\s*[\/\-]?\s*E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R/gi, 'REMETENTE/DESTINATÁRIO')
+    .replace(/(^|[\n\r])[ \t]*(?:R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E|E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R)[ \t]*(?=[\n\r]|$)/gi, '$1REMETENTE');
+}
+
 export interface ParsedNFeData {
   chave: string;
   nNF: string;
@@ -553,9 +562,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
 
   // Em alguns DANFEs o título DESTINATÁRIO/REMETENTE é impresso na vertical.
   // O extrator pode devolver uma letra por linha, então normalizamos apenas esse rótulo antes de procurar o bloco.
-  const recipientTextForMatching = searchScopeForDest
-    .replace(/D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O\s*[\/-]?\s*R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E/gi, 'DESTINATÁRIO/REMETENTE')
-    .replace(/R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E\s*[\/-]?\s*D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O/gi, 'REMETENTE/DESTINATÁRIO');
+  const recipientTextForMatching = normalizeVerticalRecipientLabels(searchScopeForDest);
 
   // Buscar primeiro os blocos compostos padrão de DANFE (evitando capturar "DESTINATÁRIO:" isolado fora do quadro)
   let destBlockMatch = recipientTextForMatching.match(/(?:DESTINAT[AÁ]RIO\s*[\/\-]\s*REMETENTE|REMETENTE\s*[\/\-]\s*DESTINAT[AÁ]RIO|DADOS\s+DO\s+DESTINAT[AÁ]RIO\s*[\/\-]\s*REMETENTE)([\s\S]+)/i);
@@ -566,7 +573,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   if (destBlockMatch) {
     const rawBlock = destBlockMatch[1];
     // Delimitar com rigor o bloco do destinatário antes de qualquer outra seção da DANFE
-    const endBlockIdx = rawBlock.search(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*RETIRADA|INF\.?\s*DO\s*LOCAL\s*DE\s*ENTREGA|LOCAL\s*DE\s*ENTREGA|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|TRANSPORTADOR|DADOS\s+DO\s+TRANSPORTE|VOLUMES\s+TRANSPORTADOS|C[ÁA]LCULO\s+DO\s+IMPOSTO|CALCULO\s+DO\s+IMPOSTO)/i);
+    const endBlockIdx = rawBlock.search(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*RETIRADA|INF\.?\s*DO\s*LOCAL\s*DE\s*ENTREGA|LOCAL\s*DE\s*ENTREGA|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|TRANSPORTADOR|DADOS\s+DO\s+TRANSPORTE|VOLUMES\s+TRANSPORTADOS|C[ÁA]LCULO\s+DO\s+IMPOSTO|CALCULO\s+DO\s+IMPOSTO|\bREMETENTE\b|\bRECEBEDOR\b|DADOS\s+DO\s+PRODUTO)/i);
     const block = endBlockIdx > 0 ? rawBlock.substring(0, endBlockIdx) : rawBlock;
 
     // Extrair Inscrição Estadual específica do destinatário no bloco

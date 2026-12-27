@@ -10,12 +10,14 @@ import { ErrorBoundary } from './components/error-boundary'
 import { RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
 import { ensureMinimalNoteStorage } from './lib/database-optimization-service'
+import { ensureRemoteCadastrosLoaded } from './lib/cadastros-logisticos-service'
 
 function AuthGate() {
   const { user, loading, isAuthenticated } = useAuth()
 
   useEffect(() => {
     if (isAuthenticated && user) {
+      void ensureRemoteCadastrosLoaded()
       ensureMinimalNoteStorage().catch((error) => {
         console.error('Não foi possível limpar o histórico detalhado de notas:', error)
       })

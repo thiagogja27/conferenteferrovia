@@ -1,4 +1,5 @@
 import {
+  ensureRemoteCadastrosLoaded,
   resolveDestinatarioCadastro,
   resolveSavedNoteDestinatario,
 } from './cadastros-logisticos-service'
@@ -32,6 +33,8 @@ export async function prioritizeSavedRecipient<T extends {
 }>(item: T): Promise<T> {
   const parsedData = item.parsedData
   if (!parsedData) return item
+
+  await ensureRemoteCadastrosLoaded()
 
   const recipient =
     resolveDestinatarioCadastro(parsedData.destNome, parsedData.destCNPJ) ||
