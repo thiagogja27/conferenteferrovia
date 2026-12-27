@@ -75,7 +75,7 @@ export function sanitizeDestinatarioNome(
   rawNome?: string,
   rawCnpj?: string,
   fullText?: string,
-  fallbackEmitNome?: string,
+  _fallbackEmitNome?: string,
   fallbackEmitCnpj?: string,
   excludeCnpjs?: Iterable<string>
 ): string {
@@ -106,51 +106,17 @@ export function sanitizeDestinatarioNome(
   if (catalogMatch) return catalogMatch
 
   const cnpjClean = (rawCnpj || '').replace(/\D/g, '')
-  const emitCnpjClean = (fallbackEmitCnpj || '').replace(/\D/g, '')
-  const isSameCnpjAsEmitter = Boolean(
-    cnpjClean &&
-    emitCnpjClean &&
-    (cnpjClean === emitCnpjClean || cnpjClean.slice(0, 8) === emitCnpjClean.slice(0, 8))
-  )
+  const hasUnregisteredRecipientCnpj = cnpjClean.length === 14 && !isCarrierCnpj(cnpjClean)
 
   // Re-sanitização de um rótulo de pendência (já aplicado antes): preserva o rótulo
   // em vez de trocá-lo pelo nome do emitente, a menos que o CNPJ agora identifique o cadastro.
   if (rawLabel) {
-    if (cnpjClean.length === 14 && !isCarrierCnpj(cnpjClean) && !isSameCnpjAsEmitter) {
-      return DEST_LABEL_CNPJ_NAO_CADASTRADO
-    }
-    return rawLabel
+    return hasUnregisteredRecipientCnpj ? DEST_LABEL_CNPJ_NAO_CADASTRADO : rawLabel
   }
 
-  // Se o destinatário não foi identificado no campo OU é o mesmo do remetente
-  // (ex: notas onde o cabeçalho é REMETENTE/DESTINATÁRIO ou DESTINATÁRIO/REMETENTE, ou remessas/transferências entre filiais)
-  const isSameCompanyOrEmpty =
-    !nome ||
-    nome.length < 3 ||
-    isInvalidRecipientName(nome) ||
-    nome === 'DESTINATARIO NAO IDENTIFICADO' ||
-    isSameCnpjAsEmitter
-
-  if (isSameCompanyOrEmpty && (!cnpjClean || isSameCnpjAsEmitter) && !isCepOnly) {
-    if (emitCnpjClean.startsWith('60498706')) {
-      return 'CARGILL AGRICOLA SA'
-    }
-    if (fallbackEmitNome) {
-      const cleanEmit = fallbackEmitNome
-        .trim()
-        .replace(/[:=\-.,;/]+$/, '')
-        .trim()
-      if (cleanEmit.length >= 3 && !isInvalidRecipientName(cleanEmit)) {
-        return cleanEmit.toUpperCase()
-      }
-    }
-  }
-
-  if (cnpjClean.length === 14 && !isCarrierCnpj(cnpjClean) && !isSameCnpjAsEmitter) {
-    return DEST_LABEL_CNPJ_NAO_CADASTRADO
-  }
-
-  if (isCepOnly) {
+  // O destinatário só é reconhecido quando o CNPJ/razão social consta no banco de cadastros.
+  // Sem cadastro, a pendência é sinalizada mesmo que o CNPJ seja o do próprio emitente.
+  if (hasUnregisteredRecipientCnpj || isCepOnly) {
     return DEST_LABEL_CNPJ_NAO_CADASTRADO
   }
 

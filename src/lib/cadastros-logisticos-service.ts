@@ -10,7 +10,7 @@
  */
 
 import { getDatabaseInstance, getOperatorName } from '@/lib/firebase-realtime'
-import { ref, onValue, set, get, query, limitToLast } from 'firebase/database'
+import { ref, onValue, set, get } from 'firebase/database'
 
 export interface CadastroDestinatario {
   id: string
@@ -1102,15 +1102,17 @@ export async function saveCustomDestinatario(
   return newEntry
 }
 
-export function deleteCustomDestinatario(id: string): boolean {
+export async function deleteCustomDestinatario(id: string): Promise<boolean> {
   const current = loadLocalCustomDestinatarios()
   const filtered = current.filter((c) => c.id !== id)
-  if (filtered.length !== current.length) {
-    saveLocalCustomDestinatarios(filtered)
-    deleteFromFirebase('destinatarios', id)
-    return true
-  }
-  return false
+  if (filtered.length === current.length) return false
+
+  const db = getDatabaseInstance()
+  if (!db) throw new Error('Firebase Realtime Database não está disponível.')
+
+  await set(ref(db, `cadastros_logisticos/destinatarios/${id}`), null)
+  saveLocalCustomDestinatarios(filtered)
+  return true
 }
 
 // -------------------------------------------------------------
@@ -1209,63 +1211,79 @@ async function syncToFirebase(type: 'destinatarios' | 'transbordos', entry: any)
   }
 }
 
-function deleteFromFirebase(type: 'destinatarios' | 'transbordos', id: string): void {
-  try {
-    const db = getDatabaseInstance()
-    if (!db) return
-    const entryRef = ref(db, `cadastros_logisticos/${type}/${id}`)
-    set(entryRef, null).catch(() => {})
-  } catch (err) {}
-}
-
 function mergeRemoteDestinatarios(remoteValue: unknown): void {
-  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) return
-  const remoteList = Object.values(remoteValue).filter(
-    (entry): entry is CadastroDestinatario =>
-      Boolean(entry && typeof entry === 'object' && (entry as CadastroDestinatario).id)
-  )
-  if (remoteList.length === 0) return
+  const remoteMap = new Map<string, CadastroDestinatario>()
+  if (remoteValue && typeof remoteValue === 'object' && !Array.isArray(remoteValue)) {
+    Object.entries(remoteValue).forEach(([key, value]) => {
+      if (!value || typeof value !== 'object') return
+      const item = value as CadastroDestinatario
+      const id = item.id || key
+      if (id) remoteMap.set(id, { ...item, id })
+    })
+  }
 
+  // O Firebase é a fonte da verdade: cadastros removidos do banco deixam de existir localmente.
   const local = loadLocalCustomDestinatarios()
-  const map = new Map<string, CadastroDestinatario>()
-  local.forEach((l) => map.set(l.id, l))
-  remoteList.forEach((r) => map.set(r.id, r))
-  const merged = Array.from(map.values())
+  const merged: CadastroDestinatario[] = []
+  const includedIds = new Set<string>()
+  local.forEach((entry) => {
+    const remoteEntry = remoteMap.get(entry.id)
+    if (!remoteEntry) return
+    merged.push(remoteEntry)
+    includedIds.add(entry.id)
+  })
+  remoteMap.forEach((remoteEntry, id) => {
+    if (includedIds.has(id)) return
+    merged.push(remoteEntry)
+    includedIds.add(id)
+  })
+
   if (JSON.stringify(merged) !== JSON.stringify(local)) {
     saveLocalCustomDestinatarios(merged)
   }
 }
 
 function mergeRemoteTransbordos(remoteValue: unknown): void {
-  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) return
-  const remoteList = Object.values(remoteValue).filter(
-    (entry): entry is CadastroTransbordo =>
-      Boolean(entry && typeof entry === 'object' && (entry as CadastroTransbordo).id)
-  )
-  if (remoteList.length === 0) return
+  const remoteMap = new Map<string, CadastroTransbordo>()
+  if (remoteValue && typeof remoteValue === 'object' && !Array.isArray(remoteValue)) {
+    Object.entries(remoteValue).forEach(([key, value]) => {
+      if (!value || typeof value !== 'object') return
+      const item = value as CadastroTransbordo
+      const id = item.id || key
+      if (id) remoteMap.set(id, { ...item, id })
+    })
+  }
 
   const local = loadLocalCustomTransbordos()
-  const map = new Map<string, CadastroTransbordo>()
-  local.forEach((l) => map.set(l.id, l))
-  remoteList.forEach((r) => map.set(r.id, r))
-  const merged = Array.from(map.values())
+  const merged: CadastroTransbordo[] = []
+  const includedIds = new Set<string>()
+  local.forEach((entry) => {
+    const remoteEntry = remoteMap.get(entry.id)
+    if (!remoteEntry) return
+    merged.push(remoteEntry)
+    includedIds.add(entry.id)
+  })
+  remoteMap.forEach((remoteEntry, id) => {
+    if (includedIds.has(id)) return
+    merged.push(remoteEntry)
+    includedIds.add(id)
+  })
+
   if (JSON.stringify(merged) !== JSON.stringify(local)) {
     saveLocalCustomTransbordos(merged)
   }
 }
 
 function mergeRemoteContracts(remoteContracts: unknown): void {
-  if (!remoteContracts || typeof remoteContracts !== 'object' || Array.isArray(remoteContracts)) return
-
   const localContracts = loadLocalDestinatarioContracts()
-  const mergedContracts = { ...localContracts }
-  Object.entries(remoteContracts).forEach(([cnpj, contract]) => {
-    if (CONTRATOS_DESTINATARIO.includes(contract as ContratoDestinatario)) {
-      mergedContracts[cleanDigits(cnpj)] = contract as ContratoDestinatario
-    } else {
-      delete mergedContracts[cleanDigits(cnpj)]
-    }
-  })
+  const mergedContracts: Record<string, ContratoDestinatario> = {}
+  if (remoteContracts && typeof remoteContracts === 'object' && !Array.isArray(remoteContracts)) {
+    Object.entries(remoteContracts).forEach(([cnpj, contract]) => {
+      if (CONTRATOS_DESTINATARIO.includes(contract as ContratoDestinatario)) {
+        mergedContracts[cleanDigits(cnpj)] = contract as ContratoDestinatario
+      }
+    })
+  }
   if (JSON.stringify(mergedContracts) !== JSON.stringify(localContracts)) {
     saveLocalDestinatarioContracts(mergedContracts)
   }
@@ -1281,15 +1299,15 @@ export function subscribeToRemoteCadastros(): () => void {
     const contractsRef = ref(db, 'cadastros_logisticos/contratos_destinatarios')
 
     const unsubDest = onValue(destRef, (snap) => {
-      if (snap.exists()) mergeRemoteDestinatarios(snap.val())
+      mergeRemoteDestinatarios(snap.val())
     })
 
     const unsubTrans = onValue(transRef, (snap) => {
-      if (snap.exists()) mergeRemoteTransbordos(snap.val())
+      mergeRemoteTransbordos(snap.val())
     })
 
     const unsubContracts = onValue(contractsRef, (snap) => {
-      if (snap.exists()) mergeRemoteContracts(snap.val())
+      mergeRemoteContracts(snap.val())
     })
 
     return () => {
@@ -1322,9 +1340,9 @@ export async function ensureRemoteCadastrosLoaded(): Promise<void> {
         get(ref(db, 'cadastros_logisticos/contratos_destinatarios')),
       ])
 
-      if (destSnapshot.exists()) mergeRemoteDestinatarios(destSnapshot.val())
-      if (transSnapshot.exists()) mergeRemoteTransbordos(transSnapshot.val())
-      if (contractsSnapshot.exists()) mergeRemoteContracts(contractsSnapshot.val())
+      mergeRemoteDestinatarios(destSnapshot.val())
+      mergeRemoteTransbordos(transSnapshot.val())
+      mergeRemoteContracts(contractsSnapshot.val())
       remoteCadastrosLoadedAt = Date.now()
     } catch (error) {
       console.warn('[Cadastros] Não foi possível carregar os cadastros do Firebase antes do processamento:', error)
@@ -1553,89 +1571,6 @@ function findDestinatarioByCnpj(
     return destinatarios.find((dest) => getRegisteredCnpjs(dest).some(
       (registeredCnpj) => registeredCnpj.length === 14 && registeredCnpj.startsWith(cnpj)
     )) || null
-  }
-
-  return null
-}
-
-export interface SavedNoteRecipient {
-  nome: string
-  cnpj: string
-}
-
-let savedNoteRecipientsCache: SavedNoteRecipient[] = []
-let savedNoteRecipientsCacheAt = 0
-let savedNoteRecipientsRequest: Promise<SavedNoteRecipient[]> | null = null
-
-async function getSavedNoteRecipients(): Promise<SavedNoteRecipient[]> {
-  if (Date.now() - savedNoteRecipientsCacheAt < 60_000) {
-    return savedNoteRecipientsCache
-  }
-  if (savedNoteRecipientsRequest) return savedNoteRecipientsRequest
-
-  const db = getDatabaseInstance()
-  if (!db) return []
-
-  savedNoteRecipientsRequest = (async () => {
-    try {
-      const historyRef = query(ref(db, 'vlic_telemetry/conference_dashboards'), limitToLast(100))
-      const latestRef = ref(db, 'vlic_telemetry/latest_conference_dashboard')
-      const [historySnapshot, latestSnapshot] = await Promise.all([get(historyRef), get(latestRef)])
-      const snapshots: unknown[] = []
-
-      if (historySnapshot.exists()) {
-        const history = historySnapshot.val()
-        if (history && typeof history === 'object') snapshots.push(...Object.values(history))
-      }
-      if (latestSnapshot.exists()) snapshots.push(latestSnapshot.val())
-
-      const unique = new Map<string, SavedNoteRecipient>()
-      for (const value of snapshots) {
-        if (!value || typeof value !== 'object' || !Array.isArray((value as { notes?: unknown }).notes)) continue
-        for (const note of (value as { notes: unknown[] }).notes) {
-          if (!note || typeof note !== 'object') continue
-          const record = note as { destNome?: unknown; destCNPJ?: unknown }
-          const nome = typeof record.destNome === 'string' ? record.destNome.trim() : ''
-          const cnpj = typeof record.destCNPJ === 'string' ? cleanDigits(record.destCNPJ) : ''
-          if (!nome || cnpj.length !== 14) continue
-          unique.set(`${normalizeSearch(nome)}:${cnpj}`, { nome, cnpj })
-        }
-      }
-
-      savedNoteRecipientsCache = Array.from(unique.values())
-      savedNoteRecipientsCacheAt = Date.now()
-      return savedNoteRecipientsCache
-    } catch (error) {
-      console.warn('Não foi possível consultar destinatários das notas salvas no Firebase:', error)
-      return savedNoteRecipientsCache
-    } finally {
-      savedNoteRecipientsRequest = null
-    }
-  })()
-
-  return savedNoteRecipientsRequest
-}
-
-export async function resolveSavedNoteDestinatario(
-  rawNome?: string,
-  rawCnpj?: string,
-  sourceText?: string
-): Promise<{ nome: string; cnpj: string } | null> {
-  const recipients = await getSavedNoteRecipients()
-  return matchSavedNoteDestinatario(recipients, rawNome, rawCnpj, sourceText)
-}
-
-export function matchSavedNoteDestinatario(
-  recipients: SavedNoteRecipient[],
-  _rawNome?: string,
-  rawCnpj?: string,
-  _sourceText?: string
-): SavedNoteRecipient | null {
-  const cnpj = cleanDigits(rawCnpj)
-
-  if (cnpj.length === 14) {
-    const exactCnpjMatch = recipients.find((recipient) => recipient.cnpj === cnpj)
-    if (exactCnpjMatch) return exactCnpjMatch
   }
 
   return null

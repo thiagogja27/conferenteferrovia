@@ -1,7 +1,6 @@
 import {
   ensureRemoteCadastrosLoaded,
   resolveDestinatarioCadastro,
-  resolveSavedNoteDestinatario,
 } from './cadastros-logisticos-service'
 import {
   DEST_LABEL_CNPJ_NAO_CADASTRADO,
@@ -49,41 +48,25 @@ export async function prioritizeSavedRecipient<T extends {
     }
   )
 
-  const recipient =
-    cadastroRecipient ||
-    (await resolveSavedNoteDestinatario(
-      parsedData.destNome,
-      parsedData.destCNPJ,
-      parsedData.rawSnippet
-    ))
+  const recipient = cadastroRecipient
 
   const extractedCnpjDigits = (parsedData.destCNPJ || '').replace(/\D/g, '')
-  const emitCnpjDigits = (parsedData.emitCNPJ || '').replace(/\D/g, '')
   const hasExtractedCnpj = extractedCnpjDigits.length === 14
-  const isSameEntityAsEmitter = Boolean(
-    hasExtractedCnpj &&
-      emitCnpjDigits.length === 14 &&
-      (extractedCnpjDigits === emitCnpjDigits ||
-        extractedCnpjDigits.slice(0, 8) === emitCnpjDigits.slice(0, 8))
-  )
 
   let updatedData: ParsedNFeData
   if (recipient) {
-    const matchedInNoteText = cadastroRecipient?.matchedBy === 'cnpj-no-texto'
+    const matchedInNoteText = recipient.matchedBy === 'cnpj-no-texto'
     updatedData = {
       ...parsedData,
       destNome: recipient.nome || parsedData.destNome,
       destCNPJ: matchedInNoteText
-        ? formatCNPJStr(cadastroRecipient!.cnpj)
+        ? formatCNPJStr(recipient.cnpj)
         : hasExtractedCnpj
         ? formatCNPJStr(parsedData.destCNPJ)
         : recipient.cnpj
         ? formatCNPJStr(recipient.cnpj)
         : '',
     }
-  } else if (isSameEntityAsEmitter) {
-    // Remessa/transferência em que o próprio emitente é o destinatário: mantém os dados da nota
-    updatedData = { ...parsedData }
   } else if (hasExtractedCnpj) {
     updatedData = {
       ...parsedData,

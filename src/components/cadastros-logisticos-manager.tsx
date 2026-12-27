@@ -636,11 +636,18 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   }
 
   // Deletar Destinatário
-  const handleDeleteDestinatario = (id: string, nome: string) => {
+  const handleDeleteDestinatario = async (id: string, nome: string) => {
     if (window.confirm(`Tem certeza que deseja remover o destinatário "${nome}" dos cadastros personalizados?`)) {
-      deleteCustomDestinatario(id)
-      reloadData()
-      onNotify?.(`Destinatário "${nome}" removido com sucesso.`, 'info')
+      try {
+        await deleteCustomDestinatario(id)
+        reloadData()
+        onNotify?.(`Destinatário "${nome}" removido do Firebase.`, 'info')
+      } catch (err) {
+        const message = err instanceof Error
+          ? `Não foi possível remover o destinatário do Firebase: ${err.message}`
+          : 'Não foi possível remover o destinatário do Firebase.'
+        onNotify?.(message, 'error')
+      }
     }
   }
 
