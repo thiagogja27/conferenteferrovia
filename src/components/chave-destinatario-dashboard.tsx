@@ -52,11 +52,17 @@ import {
 import * as XLSX from 'xlsx'
 import { verifyChaveCNPJ, parseNFE, type NFEData } from '@/lib/nfe-parser'
 import { parseDanfeText } from '@/lib/pdf-text-parser'
-import { extractFolderName, extractVagoesFromDocument, getVagaoNumeralKey } from '@/lib/vagao-utils'
+import {
+  extractFolderName,
+  extractVagoesFromDocument,
+  getPastaVagaoKey,
+  getVagaoNumeralKey,
+} from '@/lib/vagao-utils'
 import {
   detectFerroviaByPlate,
   detectFerroviaByText,
   findDesmembreWagons,
+  normalizeRecipientName,
   type FerroviaComposicao,
   type FerroviaDetectada,
 } from '@/lib/desmembre-utils'
@@ -95,6 +101,7 @@ export interface ChaveDestinatarioItem {
   pastaVagao: string
   vagaoKey: string
   recipienteKey: string
+  recipienteAliases: string[]
   ferrovia: FerroviaDetectada
   desmembre: boolean
   desmembreFerrovia: FerroviaDetectada
@@ -112,28 +119,46 @@ const STATUS_COLORS = {
   'NÃO INFORMADO': '#f59e0b', // Âmbar
 }
 
+const DEST_STATUS_LABELS = new Set([
+  'NAO INFORMADO',
+  'NAO INFORMADA',
+  'DESTINATARIO NAO IDENTIFICADO',
+  'CNPJ NAO CADASTRADO',
+  'NAO ENCONTRADO NA NOTA',
+  'SEM CNPJ',
+  'SEM CPF',
+])
+
 /**
- * Chave canônica do destinatário para detectar desmembre:
- * usa o CNPJ quando disponível e, sem CNPJ, resolve o nome pelo banco de cadastros
- * (para unificar com notas do mesmo destinatário que trazem CNPJ).
+ * Identidade do destinatário para detecção de desmembre.
+ * - Com CNPJ/CPF: a chave é o CNPJ completo (filiais diferentes são destinatários diferentes,
+ *   como no Resumo VLI) e os nomes viram aliases para casar com notas que só trazem o nome.
+ * - Sem CNPJ: usa o nome normalizado (sem resolver para o CNPJ principal do cadastro, para não
+ *   fundir filiais diferentes que compartilham o mesmo cadastro).
+ * - Sem destinatário identificado: chave vazia (contabilizada como destinatário "em aberto").
  */
-function getRecipientKey(item: Pick<ChaveDestinatarioItem, 'destCNPJ' | 'destNome'>): string {
-  const digits = (item.destCNPJ || '').replace(/\D/g, '')
-  if (digits.length === 14 || digits.length === 11) return `cnpj:${digits}`
-  const nome = (item.destNome || '').trim().toUpperCase()
-  if (
-    !nome ||
-    nome === 'NÃO INFORMADO' ||
-    nome === 'NÃO INFORMADA' ||
-    nome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
-    isDestinatarioSemCadastroLabel(nome)
-  ) {
-    return ''
+function buildRecipientIdentity(params: {
+  destCNPJ: string
+  destNome: string
+  destIdentificado: boolean
+  cadastroNomePorCnpj?: string
+}): { recipienteKey: string; recipienteAliases: string[] } {
+  const { destCNPJ, destNome, destIdentificado, cadastroNomePorCnpj } = params
+  const digits = (destCNPJ || '').replace(/\D/g, '')
+  if (digits.length === 14 || digits.length === 11) {
+    const aliases = new Set<string>()
+    ;[destNome, cadastroNomePorCnpj].forEach((nome) => {
+      const normalized = normalizeRecipientName(nome)
+      if (normalized && !DEST_STATUS_LABELS.has(normalized)) aliases.add(`nome:${normalized}`)
+    })
+    return { recipienteKey: `cnpj:${digits}`, recipienteAliases: Array.from(aliases) }
   }
-  const cadastro = resolveDestinatarioCadastro(nome)
-  const cadastroCnpj = (cadastro?.cnpj || '').replace(/\D/g, '')
-  if (cadastroCnpj) return `cnpj:${cadastroCnpj}`
-  return `nome:${nome}`
+  if (!destIdentificado) return { recipienteKey: '', recipienteAliases: [] }
+  const normalized = normalizeRecipientName(destNome)
+  if (!normalized || DEST_STATUS_LABELS.has(normalized)) {
+    return { recipienteKey: '', recipienteAliases: [] }
+  }
+  return { recipienteKey: `nome:${normalized}`, recipienteAliases: [] }
 }
 
 export function ChaveDestinatarioDashboard({ files, compositionName, railway = '' }: ChaveDestinatarioDashboardProps) {
@@ -235,10 +260,30 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
         destNome = emitNome && emitNome !== 'Não informado' ? emitNome.toUpperCase() : 'Não informado'
       }
 
+      const cadastroPorCnpj = rawDestCnpj
+        ? resolveDestinatarioCadastro(undefined, rawDestCnpj)
+        : null
       if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' || isDestinatarioSemCadastroLabel(destNome)) && rawDestCnpj) {
-        const cad = resolveDestinatarioCadastro(undefined, rawDestCnpj)
-        if (cad?.nome) destNome = cad.nome
+        if (cadastroPorCnpj?.nome) destNome = cadastroPorCnpj.nome
       }
+
+      // Identidade antes do fallback para o emitente (não confundir destinatário ausente com o emitente)
+      const destNomeParaIdentidade = destNome
+      const destIdentificado =
+        rawDestCnpj.length === 14 ||
+        rawDestCnpj.length === 11 ||
+        Boolean(
+          destNomeParaIdentidade &&
+            destNomeParaIdentidade !== 'Não informado' &&
+            destNomeParaIdentidade !== 'DESTINATÁRIO NÃO IDENTIFICADO' &&
+            !isDestinatarioSemCadastroLabel(destNomeParaIdentidade)
+        )
+      const recipiente = buildRecipientIdentity({
+        destCNPJ: rawDestCnpj,
+        destNome: destNomeParaIdentidade,
+        destIdentificado,
+        cadastroNomePorCnpj: cadastroPorCnpj?.nome,
+      })
 
       if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && emitNome && emitNome !== 'Não informado') {
         destNome = emitNome.toUpperCase()
@@ -282,15 +327,16 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
             })}`
           : '-'
 
-      // Pasta do arquivo = placa do vagão (ex.: "HFE0604046", "HTT 3514102", "0619604")
+      // Pasta do arquivo = placa do vagão (ex.: "HFE0604046", "HTT 3514102", "0619604").
+      // Sempre que houver pasta, todas as notas dela ficam no mesmo grupo (mesmo que o nome
+      // da pasta não siga exatamente o padrão de placa).
       const folderName = extractFolderName(f) || ''
-      const folderIsPlate = /\d{4,10}/.test(folderName)
       let vagaoKey = ''
       let pastaVagao = folderName
-      if (folderIsPlate) {
-        vagaoKey = getVagaoNumeralKey(folderName)
+      if (folderName) {
+        vagaoKey = getPastaVagaoKey(folderName)
       } else {
-        // Sem pasta em formato de placa: tenta identificar o vagão no próprio documento
+        // Sem pasta: tenta identificar o vagão no próprio documento
         const vagoesDoc = extractVagoesFromDocument({
           text: sourceText,
           xmlContent: rawXml,
@@ -338,7 +384,8 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
         pasta: folderName,
         pastaVagao,
         vagaoKey,
-        recipienteKey: getRecipientKey({ destCNPJ: rawDestCnpj, destNome }),
+        recipienteKey: recipiente.recipienteKey,
+        recipienteAliases: recipiente.recipienteAliases,
         ferrovia: ferrovia as FerroviaDetectada,
         desmembre: false,
         desmembreFerrovia: 'OUTRA' as FerroviaDetectada,
@@ -432,25 +479,53 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
 
     // Desmembres: pastas (nome da pasta = placa do vagão) com mais de um destinatário distinto
     const desmembreItemsAll = items.filter((i) => i.desmembre)
-    const desmembrePlacas: Record<FerroviaDetectada, Set<string>> = {
-      VLI: new Set(),
-      RUMO: new Set(),
-      OUTRA: new Set(),
+    const desmembreGrupos: Record<
+      FerroviaDetectada,
+      Map<string, { pasta: string; destinatarios: Set<string>; notas: number }>
+    > = {
+      VLI: new Map(),
+      RUMO: new Map(),
+      OUTRA: new Map(),
     }
     desmembreItemsAll.forEach((item) => {
       if (!item.vagaoKey) return
       const pastaLabel = (item.pasta || item.pastaVagao || item.vagaoKey).trim()
       if (!pastaLabel) return
-      desmembrePlacas[item.desmembreFerrovia].add(pastaLabel)
+      const grupos = desmembreGrupos[item.desmembreFerrovia]
+      const grupo = grupos.get(item.vagaoKey) || {
+        pasta: pastaLabel,
+        destinatarios: new Set<string>(),
+        notas: 0,
+      }
+      grupo.notas += 1
+      if (!item.recipienteKey) {
+        grupo.destinatarios.add('Sem destinatário identificado')
+      } else if (item.recipienteKey.startsWith('cnpj:')) {
+        const nomeLimpo =
+          item.destNome && !isDestinatarioSemCadastroLabel(item.destNome) ? ` — ${item.destNome}` : ''
+        grupo.destinatarios.add(`${item.destCNPJFormatted || item.destCNPJ}${nomeLimpo}`)
+      } else {
+        grupo.destinatarios.add(item.destNome || 'Sem destinatário identificado')
+      }
+      grupos.set(item.vagaoKey, grupo)
     })
+    const desmembreDetalhes = (['VLI', 'RUMO', 'OUTRA'] as FerroviaDetectada[]).flatMap((ferrovia) =>
+      Array.from(desmembreGrupos[ferrovia].values()).map((grupo) => ({
+        pasta: grupo.pasta,
+        ferrovia,
+        notas: grupo.notas,
+        destinatarios: Array.from(grupo.destinatarios),
+      }))
+    )
     const desmembres = {
-      total: desmembrePlacas.VLI.size + desmembrePlacas.RUMO.size + desmembrePlacas.OUTRA.size,
-      vli: desmembrePlacas.VLI.size,
-      rumo: desmembrePlacas.RUMO.size,
-      outra: desmembrePlacas.OUTRA.size,
+      total: desmembreDetalhes.length,
+      vli: desmembreGrupos.VLI.size,
+      rumo: desmembreGrupos.RUMO.size,
+      outra: desmembreGrupos.OUTRA.size,
       notas: desmembreItemsAll.length,
-      placasVli: Array.from(desmembrePlacas.VLI),
-      placasRumo: Array.from(desmembrePlacas.RUMO),
+      placasVli: Array.from(desmembreGrupos.VLI.values()).map((grupo) => grupo.pasta),
+      placasRumo: Array.from(desmembreGrupos.RUMO.values()).map((grupo) => grupo.pasta),
+      detalhes: desmembreDetalhes,
     }
 
     return {
@@ -922,9 +997,16 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
             }
           }}
           aria-label={`Filtrar notas de vagões com desmembre: ${stats.desmembres.total}`}
-          title={`Pastas com destinatários diferentes — VLI: ${
-            stats.desmembres.placasVli.join(', ') || 'nenhum'
-          } | Rumo: ${stats.desmembres.placasRumo.join(', ') || 'nenhum'}`}
+          title={
+            stats.desmembres.detalhes.length > 0
+              ? `Pastas com destinatários diferentes:\n${stats.desmembres.detalhes
+                  .map(
+                    (d) =>
+                      `${d.pasta}${d.ferrovia !== 'OUTRA' ? ` (${d.ferrovia})` : ''} — ${d.notas} nota(s): ${d.destinatarios.join(' | ')}`
+                  )
+                  .join('\n')}`
+              : 'Pastas com destinatários diferentes — nenhuma encontrada'
+          }
         >
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-semibold text-sky-700 dark:text-sky-400 flex items-center gap-1.5">

@@ -38,6 +38,82 @@ export interface DesmembreCandidateItem {
   pastaVagao: string
   ferrovia: FerroviaDetectada
   recipienteKey: string
+  recipienteAliases?: string[]
+}
+
+const CNPJ_KEY_PREFIX = 'cnpj:'
+const NOME_KEY_PREFIX = 'nome:'
+
+const LABEL_KEYS = new Set([
+  'NAO INFORMADO',
+  'NAO INFORMADA',
+  'DESTINATARIO NAO IDENTIFICADO',
+  'CNPJ NAO CADASTRADO',
+  'NAO ENCONTRADO NA NOTA',
+  'SEM CNPJ',
+  'SEM CPF',
+])
+
+/** Normaliza nome de destinatário para comparação (sem acento, caixa alta, só alfanumérico). */
+export function normalizeRecipientName(raw?: string | null): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim()
+}
+
+function getRecipientKeys(item: DesmembreCandidateItem): string[] {
+  return [item.recipienteKey, ...(item.recipienteAliases || [])]
+    .map((key) => (key || '').trim())
+    .filter(Boolean)
+}
+
+/**
+ * Conta destinatários distintos no grupo (pasta/vagão):
+ * - notas com CNPJ: um destinatário por CNPJ completo (filiais diferentes = destinatários diferentes,
+ *   mesma regra do Resumo VLI);
+ * - notas sem CNPJ: vinculadas ao destinatário de mesmo nome já formado, ou viram um destinatário
+ *   próprio pelo nome normalizado;
+ * - notas sem nenhum destinatário identificado contam como um destinatário "em aberto" (não somem
+ *   da contagem quando a pasta tem outros destinatários).
+ */
+function countDistinctRecipients(grupo: DesmembreCandidateItem[]): number {
+  const cnpjBuckets = new Map<string, Set<string>>()
+  const nameOnlyKeys: string[][] = []
+  let unidentified = 0
+
+  grupo.forEach((item) => {
+    const keys = getRecipientKeys(item)
+    const cnpjKey = keys.find((key) => key.startsWith(CNPJ_KEY_PREFIX))
+    const nameKeys = keys.filter((key) => key.startsWith(NOME_KEY_PREFIX))
+    if (cnpjKey) {
+      const bucket = cnpjBuckets.get(cnpjKey) || new Set<string>()
+      nameKeys.forEach((key) => bucket.add(key))
+      cnpjBuckets.set(cnpjKey, bucket)
+    } else if (nameKeys.length > 0) {
+      nameOnlyKeys.push(nameKeys)
+    } else {
+      unidentified += 1
+    }
+  })
+
+  const nameClusters: Set<string>[] = []
+  nameOnlyKeys.forEach((keys) => {
+    const matchesCnpjBucket = Array.from(cnpjBuckets.values()).some((bucket) =>
+      keys.some((key) => bucket.has(key))
+    )
+    if (matchesCnpjBucket) return
+    const cluster = nameClusters.find((names) => keys.some((key) => names.has(key)))
+    if (cluster) {
+      keys.forEach((key) => cluster.add(key))
+    } else {
+      nameClusters.push(new Set(keys))
+    }
+  })
+
+  return cnpjBuckets.size + nameClusters.length + (unidentified > 0 ? 1 : 0)
 }
 
 /**
@@ -59,11 +135,7 @@ export function findDesmembreWagons(
   const desmembrePorVagao = new Map<string, FerroviaDetectada>()
 
   gruposPorVagao.forEach((grupo, vagaoKey) => {
-    const recipientes = new Set<string>()
-    grupo.forEach((item) => {
-      if (item.recipienteKey) recipientes.add(item.recipienteKey)
-    })
-    if (recipientes.size <= 1) return
+    if (countDistinctRecipients(grupo) <= 1) return
 
     const votos = { VLI: 0, RUMO: 0 }
     grupo.forEach((item) => {

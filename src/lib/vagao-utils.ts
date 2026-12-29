@@ -68,6 +68,23 @@ export function getVagaoNumeralKey(raw: string): string {
 }
 
 /**
+ * Chave de agrupamento do vagão a partir do nome da pasta (pasta = placa).
+ * Usa a sequência numérica da placa aceitando separadores (ex.: "HFE 060404-6" -> "604046",
+ * igual a "HFE0604046") e cai para o nome normalizado da pasta quando não há numeral de placa,
+ * garantindo que todas as notas de uma mesma pasta fiquem sempre no mesmo grupo.
+ */
+export function getPastaVagaoKey(folderName: string): string {
+  const clean = (folderName || '').trim().toUpperCase()
+  if (!clean) return ''
+  const numericRun = clean.match(/\d(?:[\s.\-]*\d)*/)
+  const digits = numericRun ? numericRun[0].replace(/\D/g, '') : ''
+  if (digits.length >= 4 && digits.length <= 10) {
+    return digits.replace(/^0+/, '') || digits
+  }
+  return clean.replace(/[^A-Z0-9]/g, '') || clean
+}
+
+/**
  * Extrai o nome da pasta / diretório inputado de um arquivo a partir de seu caminho relativo ou original
  */
 export function extractFolderName(pathOrItem?: string | { fileName?: string; filePath?: string; originalPath?: string } | null): string | null {
