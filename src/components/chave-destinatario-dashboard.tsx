@@ -430,7 +430,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
         : []),
     ].filter((d) => d.value > 0)
 
-    // Desmembres: vagões (pastas/placas) com mais de um destinatário distinto
+    // Desmembres: pastas (nome da pasta = placa do vagão) com mais de um destinatário distinto
     const desmembreItemsAll = items.filter((i) => i.desmembre)
     const desmembrePlacas: Record<FerroviaDetectada, Set<string>> = {
       VLI: new Set(),
@@ -439,7 +439,9 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
     }
     desmembreItemsAll.forEach((item) => {
       if (!item.vagaoKey) return
-      desmembrePlacas[item.desmembreFerrovia].add(item.pastaVagao || item.pasta || item.vagaoKey)
+      const pastaLabel = (item.pasta || item.pastaVagao || item.vagaoKey).trim()
+      if (!pastaLabel) return
+      desmembrePlacas[item.desmembreFerrovia].add(pastaLabel)
     })
     const desmembres = {
       total: desmembrePlacas.VLI.size + desmembrePlacas.RUMO.size + desmembrePlacas.OUTRA.size,
@@ -920,7 +922,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
             }
           }}
           aria-label={`Filtrar notas de vagões com desmembre: ${stats.desmembres.total}`}
-          title={`Pastas (placas) com destinatários diferentes — VLI: ${
+          title={`Pastas com destinatários diferentes — VLI: ${
             stats.desmembres.placasVli.join(', ') || 'nenhum'
           } | Rumo: ${stats.desmembres.placasRumo.join(', ') || 'nenhum'}`}
         >
@@ -1386,13 +1388,21 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
                       )}
 
                       {item.desmembre && (
-                        <span
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300 border border-sky-300 dark:border-sky-800 shadow-2xs"
-                          title={`Pasta/placa ${item.pastaVagao || item.pasta} com destinatários diferentes (desmembre)`}
-                        >
-                          <Split className="h-3.5 w-3.5 shrink-0" />
-                          {`DESMEMBRE${item.desmembreFerrovia !== 'OUTRA' ? ` · ${item.desmembreFerrovia}` : ''}`}
-                        </span>
+                        <>
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300 border border-sky-300 dark:border-sky-800 shadow-2xs"
+                            title={`Pasta ${item.pasta || item.pastaVagao} com destinatários diferentes (desmembre)`}
+                          >
+                            <Split className="h-3.5 w-3.5 shrink-0" />
+                            {`DESMEMBRE${item.desmembreFerrovia !== 'OUTRA' ? ` · ${item.desmembreFerrovia}` : ''}`}
+                          </span>
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-800"
+                            title="Pasta onde o desmembre foi encontrado"
+                          >
+                            Pasta: {item.pasta || item.pastaVagao || 'não informada'}
+                          </span>
+                        </>
                       )}
 
                       <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
@@ -1405,7 +1415,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
                       <span className="text-[11px] text-zinc-500">
                         Emissão: {item.dataEmissao}
                       </span>
-                      {item.pastaVagao && (
+                      {item.pastaVagao && (!item.desmembre || item.pastaVagao !== item.pasta) && (
                         <>
                           <span className="text-[11px] text-zinc-400">•</span>
                           <span
