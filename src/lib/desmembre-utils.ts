@@ -37,7 +37,12 @@ export interface DesmembreCandidateItem {
   pasta: string
   pastaVagao: string
   ferrovia: FerroviaDetectada
-  recipienteKey: string
+  /** CNPJ/CPF do destinatário (somente dígitos), resolvido como no Dashboard principal. */
+  recipienteCnpj?: string
+  /** Nome do destinatário normalizado, resolvido como no Dashboard principal. */
+  recipienteNome?: string
+  /** Compatibilidade com chaves legadas 'cnpj:...' / 'nome:...'. */
+  recipienteKey?: string
   recipienteAliases?: string[]
 }
 
@@ -64,56 +69,74 @@ export function normalizeRecipientName(raw?: string | null): string {
     .trim()
 }
 
-function getRecipientKeys(item: DesmembreCandidateItem): string[] {
-  return [item.recipienteKey, ...(item.recipienteAliases || [])]
-    .map((key) => (key || '').trim())
-    .filter(Boolean)
+function cleanRecipientCnpj(raw?: string | null): string {
+  const digits = (raw || '').replace(/\D/g, '')
+  return digits.length === 11 || digits.length === 14 ? digits : ''
+}
+
+function getRecipientIdentity(item: DesmembreCandidateItem): { cnpj: string; nome: string } {
+  let cnpj = cleanRecipientCnpj(item.recipienteCnpj)
+  let nome = normalizeRecipientName(item.recipienteNome)
+  if (nome && LABEL_KEYS.has(nome)) nome = ''
+
+  ;[item.recipienteKey || '', ...(item.recipienteAliases || [])].forEach((key) => {
+    const trimmed = (key || '').trim()
+    if (!trimmed) return
+    if (trimmed.startsWith(CNPJ_KEY_PREFIX) && !cnpj) {
+      cnpj = cleanRecipientCnpj(trimmed.slice(CNPJ_KEY_PREFIX.length))
+    } else if (trimmed.startsWith(NOME_KEY_PREFIX) && !nome) {
+      const normalized = normalizeRecipientName(trimmed.slice(NOME_KEY_PREFIX.length))
+      if (normalized && !LABEL_KEYS.has(normalized)) nome = normalized
+    }
+  })
+
+  return { cnpj, nome }
 }
 
 /**
- * Conta destinatários distintos no grupo (pasta/vagão):
- * - notas com CNPJ: um destinatário por CNPJ completo (filiais diferentes = destinatários diferentes,
- *   mesma regra do Resumo VLI);
- * - notas sem CNPJ: vinculadas ao destinatário de mesmo nome já formado, ou viram um destinatário
- *   próprio pelo nome normalizado;
- * - notas sem nenhum destinatário identificado contam como um destinatário "em aberto" (não somem
- *   da contagem quando a pasta tem outros destinatários).
+ * Conta destinatários distintos no grupo (pasta/vagão) usando a mesma identidade do
+ * agrupamento "Notas por Destinatário" do Dashboard principal: o par (nome, CNPJ) do
+ * destinatário resolvido pelos cadastros. Assim, destinatários que o Dashboard principal
+ * mostra separados (mesmo CNPJ com nomes diferentes, filiais diferentes, etc.) também são
+ * reconhecidos aqui.
+ * - notas com CNPJ e nome: destinatário = par (nome, CNPJ);
+ * - notas só com CNPJ: vinculadas ao par de mesmo CNPJ, se existir; senão, destinatário próprio;
+ * - notas só com nome: vinculadas ao destinatário de mesmo nome, se existir; senão, próprio;
+ * - notas sem nenhum destinatário identificado contam como um destinatário "em aberto".
  */
 function countDistinctRecipients(grupo: DesmembreCandidateItem[]): number {
-  const cnpjBuckets = new Map<string, Set<string>>()
-  const nameOnlyKeys: string[][] = []
+  const identidades = grupo.map(getRecipientIdentity)
   let unidentified = 0
 
-  grupo.forEach((item) => {
-    const keys = getRecipientKeys(item)
-    const cnpjKey = keys.find((key) => key.startsWith(CNPJ_KEY_PREFIX))
-    const nameKeys = keys.filter((key) => key.startsWith(NOME_KEY_PREFIX))
-    if (cnpjKey) {
-      const bucket = cnpjBuckets.get(cnpjKey) || new Set<string>()
-      nameKeys.forEach((key) => bucket.add(key))
-      cnpjBuckets.set(cnpjKey, bucket)
-    } else if (nameKeys.length > 0) {
-      nameOnlyKeys.push(nameKeys)
-    } else {
+  const pares = new Map<string, { nome: string; cnpj: string }>()
+  identidades.forEach(({ nome, cnpj }) => {
+    if (!cnpj && !nome) {
       unidentified += 1
+      return
+    }
+    if (nome && cnpj) pares.set(`${nome}###${cnpj}`, { nome, cnpj })
+  })
+
+  const chaves = new Set<string>(pares.keys())
+  const nomesComCnpj = new Set<string>()
+  const cnpjsComNome = new Set<string>()
+  pares.forEach(({ nome, cnpj }) => {
+    nomesComCnpj.add(nome)
+    cnpjsComNome.add(cnpj)
+  })
+
+  identidades.forEach(({ nome, cnpj }) => {
+    if (!cnpj && !nome) return
+    if (cnpj && !nome) {
+      if (!cnpjsComNome.has(cnpj)) chaves.add(`cnpj:${cnpj}`)
+      return
+    }
+    if (nome && !cnpj) {
+      if (!nomesComCnpj.has(nome)) chaves.add(`nome:${nome}`)
     }
   })
 
-  const nameClusters: Set<string>[] = []
-  nameOnlyKeys.forEach((keys) => {
-    const matchesCnpjBucket = Array.from(cnpjBuckets.values()).some((bucket) =>
-      keys.some((key) => bucket.has(key))
-    )
-    if (matchesCnpjBucket) return
-    const cluster = nameClusters.find((names) => keys.some((key) => names.has(key)))
-    if (cluster) {
-      keys.forEach((key) => cluster.add(key))
-    } else {
-      nameClusters.push(new Set(keys))
-    }
-  })
-
-  return cnpjBuckets.size + nameClusters.length + (unidentified > 0 ? 1 : 0)
+  return chaves.size + (unidentified > 0 ? 1 : 0)
 }
 
 /**

@@ -62,10 +62,10 @@ import {
   detectFerroviaByPlate,
   detectFerroviaByText,
   findDesmembreWagons,
-  normalizeRecipientName,
   type FerroviaComposicao,
   type FerroviaDetectada,
 } from '@/lib/desmembre-utils'
+import { resolveNoteRecipient } from '@/lib/note-recipient'
 import {
   sanitizeDestinatarioNome,
   formatCNPJ,
@@ -100,8 +100,9 @@ export interface ChaveDestinatarioItem {
   pasta: string
   pastaVagao: string
   vagaoKey: string
-  recipienteKey: string
-  recipienteAliases: string[]
+  recipienteCnpj: string
+  recipienteNome: string
+  recipienteLabel: string
   ferrovia: FerroviaDetectada
   desmembre: boolean
   desmembreFerrovia: FerroviaDetectada
@@ -117,48 +118,6 @@ const STATUS_COLORS = {
   DIVERGENTES: '#f43f5e', // Rose/Vermelho vivo
   IGUAIS: '#10b981',      // Verde Esmeralda
   'NÃO INFORMADO': '#f59e0b', // Âmbar
-}
-
-const DEST_STATUS_LABELS = new Set([
-  'NAO INFORMADO',
-  'NAO INFORMADA',
-  'DESTINATARIO NAO IDENTIFICADO',
-  'CNPJ NAO CADASTRADO',
-  'NAO ENCONTRADO NA NOTA',
-  'SEM CNPJ',
-  'SEM CPF',
-])
-
-/**
- * Identidade do destinatário para detecção de desmembre.
- * - Com CNPJ/CPF: a chave é o CNPJ completo (filiais diferentes são destinatários diferentes,
- *   como no Resumo VLI) e os nomes viram aliases para casar com notas que só trazem o nome.
- * - Sem CNPJ: usa o nome normalizado (sem resolver para o CNPJ principal do cadastro, para não
- *   fundir filiais diferentes que compartilham o mesmo cadastro).
- * - Sem destinatário identificado: chave vazia (contabilizada como destinatário "em aberto").
- */
-function buildRecipientIdentity(params: {
-  destCNPJ: string
-  destNome: string
-  destIdentificado: boolean
-  cadastroNomePorCnpj?: string
-}): { recipienteKey: string; recipienteAliases: string[] } {
-  const { destCNPJ, destNome, destIdentificado, cadastroNomePorCnpj } = params
-  const digits = (destCNPJ || '').replace(/\D/g, '')
-  if (digits.length === 14 || digits.length === 11) {
-    const aliases = new Set<string>()
-    ;[destNome, cadastroNomePorCnpj].forEach((nome) => {
-      const normalized = normalizeRecipientName(nome)
-      if (normalized && !DEST_STATUS_LABELS.has(normalized)) aliases.add(`nome:${normalized}`)
-    })
-    return { recipienteKey: `cnpj:${digits}`, recipienteAliases: Array.from(aliases) }
-  }
-  if (!destIdentificado) return { recipienteKey: '', recipienteAliases: [] }
-  const normalized = normalizeRecipientName(destNome)
-  if (!normalized || DEST_STATUS_LABELS.has(normalized)) {
-    return { recipienteKey: '', recipienteAliases: [] }
-  }
-  return { recipienteKey: `nome:${normalized}`, recipienteAliases: [] }
 }
 
 export function ChaveDestinatarioDashboard({ files, compositionName, railway = '' }: ChaveDestinatarioDashboardProps) {
@@ -267,23 +226,21 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
         if (cadastroPorCnpj?.nome) destNome = cadastroPorCnpj.nome
       }
 
-      // Identidade antes do fallback para o emitente (não confundir destinatário ausente com o emitente)
-      const destNomeParaIdentidade = destNome
-      const destIdentificado =
-        rawDestCnpj.length === 14 ||
-        rawDestCnpj.length === 11 ||
-        Boolean(
-          destNomeParaIdentidade &&
-            destNomeParaIdentidade !== 'Não informado' &&
-            destNomeParaIdentidade !== 'DESTINATÁRIO NÃO IDENTIFICADO' &&
-            !isDestinatarioSemCadastroLabel(destNomeParaIdentidade)
-        )
-      const recipiente = buildRecipientIdentity({
-        destCNPJ: rawDestCnpj,
-        destNome: destNomeParaIdentidade,
-        destIdentificado,
-        cadastroNomePorCnpj: cadastroPorCnpj?.nome,
-      })
+      // Identidade do destinatário para detecção de desmembre: usa exatamente a mesma
+      // resolução do Dashboard principal (nome + CNPJ resolvidos pelos cadastros), para que
+      // a detecção enxergue os mesmos destinatários que o agrupamento "Notas por Destinatário".
+      const recipienteDashboard = resolveNoteRecipient(f, nfe)
+      const recipienteCnpj = recipienteDashboard.destIdentificado
+        ? recipienteDashboard.destCNPJDigits
+        : ''
+      const recipienteNome = recipienteDashboard.destIdentificado
+        ? recipienteDashboard.destNomeNormalizado
+        : ''
+      const recipienteLabel = recipienteDashboard.destIdentificado
+        ? `${recipienteDashboard.destNome}${
+            recipienteDashboard.destCNPJ ? ` (${recipienteDashboard.destCNPJ})` : ''
+          }`
+        : ''
 
       if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && emitNome && emitNome !== 'Não informado') {
         destNome = emitNome.toUpperCase()
@@ -384,8 +341,9 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
         pasta: folderName,
         pastaVagao,
         vagaoKey,
-        recipienteKey: recipiente.recipienteKey,
-        recipienteAliases: recipiente.recipienteAliases,
+        recipienteCnpj,
+        recipienteNome,
+        recipienteLabel,
         ferrovia: ferrovia as FerroviaDetectada,
         desmembre: false,
         desmembreFerrovia: 'OUTRA' as FerroviaDetectada,
@@ -498,15 +456,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
         notas: 0,
       }
       grupo.notas += 1
-      if (!item.recipienteKey) {
-        grupo.destinatarios.add('Sem destinatário identificado')
-      } else if (item.recipienteKey.startsWith('cnpj:')) {
-        const nomeLimpo =
-          item.destNome && !isDestinatarioSemCadastroLabel(item.destNome) ? ` — ${item.destNome}` : ''
-        grupo.destinatarios.add(`${item.destCNPJFormatted || item.destCNPJ}${nomeLimpo}`)
-      } else {
-        grupo.destinatarios.add(item.destNome || 'Sem destinatário identificado')
-      }
+      grupo.destinatarios.add(item.recipienteLabel || 'Sem destinatário identificado')
       grupos.set(item.vagaoKey, grupo)
     })
     const desmembreDetalhes = (['VLI', 'RUMO', 'OUTRA'] as FerroviaDetectada[]).flatMap((ferrovia) =>

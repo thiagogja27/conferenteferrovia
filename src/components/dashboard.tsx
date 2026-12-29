@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { extractCfopFromNote, extractMercadoria, extractNcmFromNote, parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
 import { type ParsedNFeData } from "@/lib/pdf-text-parser"
 import { ChaveDestinatarioDashboard } from "@/components/chave-destinatario-dashboard"
+import { resolveNoteRecipient } from "@/lib/note-recipient"
 import {
   auditarLogisticaComIA,
   type LogisticsAuditInputItem,
@@ -16,9 +17,7 @@ import {
 } from "@/lib/logistics-ai-auditor"
 import {
   sanitizeDestinatarioNome,
-  formatCNPJ,
   extractCNPJFilial,
-  isCarrierCnpj,
   isDestinatarioSemCadastroLabel,
 } from "@/lib/destinatario-utils"
 import {
@@ -132,77 +131,14 @@ export function getNoteDetails(
   const chave = nfe?.chaveAcesso || parsed?.chave || "Sem Chave"
   const dataEmissao = nfe?.dataEmissao || parsed?.dhEmi || "Não informada"
 
-  let emitNome = "Não informado"
-  if (nfe?.emitente?.nome && nfe.emitente.nome !== "EMITENTE NÃO IDENTIFICADO") {
-    emitNome = nfe.emitente.nome
-  } else if (parsed?.emitNome) {
-    emitNome = parsed.emitNome
-  }
-
-  const emitCNPJ = nfe?.emitente?.cnpj || parsed?.emitCNPJ || ""
-
-  const rawDestNome =
-    nfe?.destinatario?.nome && nfe.destinatario.nome !== "DESTINATÁRIO NÃO IDENTIFICADO"
-      ? nfe.destinatario.nome
-      : parsed?.destNome && parsed.destNome !== "DESTINATÁRIO NÃO IDENTIFICADO"
-      ? parsed.destNome
-      : ""
-
-  const rawDestCnpj = nfe?.destinatario?.cpfCnpj || parsed?.destCNPJ || ""
   const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || rawXml || rawSnippet
 
-  let destNome = sanitizeDestinatarioNome(
-    rawDestNome,
-    rawDestCnpj,
-    `${infCpl} ${rawXml} ${f.rawSnippet || ""}`,
-    emitNome,
-    emitCNPJ
-  )
-
-  // Se o destinatário não foi informado separadamente ou é a própria usina/remetente (ex: transferência/filial)
-  if ((!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO") && emitNome && emitNome !== "Não informado") {
-    destNome = emitNome.toUpperCase()
-  }
-
-  let destCNPJ = rawDestCnpj ? formatCNPJ(rawDestCnpj) : ""
-  // Se o CNPJ capturado pertence a uma transportadora, NÃO é o CNPJ do destinatário!
-  if (isCarrierCnpj(rawDestCnpj)) {
-    if (emitCNPJ) {
-      destCNPJ = formatCNPJ(emitCNPJ)
-    } else {
-      destCNPJ = ""
-    }
-  }
-
-  if (!destCNPJ && emitCNPJ && (destNome === emitNome.toUpperCase() || destNome === emitNome)) {
-    destCNPJ = formatCNPJ(emitCNPJ)
-  }
-
-  // Limpeza de segurança extra contra cabeçalhos de tabela do DANFE / volumes
-  if (
-    /QUANTIDADE.*(?:ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO)|PESO\s+BRUTO\s+PESO\s+L[ÍI]QUIDO|PESO\s+BRUTO\s+PESO\s+LIQUIDO/i.test(
-      destNome
-    ) ||
-    /^(?:QUANTIDADE|ESP[EÉ]CIE|MARCA|N[UÚ]MERO|PESO\s+BRUTO|PESO\s+L[ÍI]QUIDO|PESO\s+LIQUIDO|VOLUMES\s+TRANSPORTADOS|FRETE\s+POR\s+CONTA|DADOS\s+DO\s+TRANSPORTADOR)\b/i.test(
-      destNome
-    )
-  ) {
-    destNome = emitNome && emitNome !== "Não informado" ? emitNome.toUpperCase() : "Não informado"
-  }
-  if (isCarrierCnpj(destCNPJ)) {
-    destCNPJ = emitCNPJ ? formatCNPJ(emitCNPJ) : ""
-  }
-
-  // Se o destinatário ainda estiver não informado ou não identificado, resolver pelo CNPJ via cadastros
-  if (
-    (!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO" || isDestinatarioSemCadastroLabel(destNome)) &&
-    destCNPJ
-  ) {
-    const cad = resolveDestinatarioCadastro(undefined, destCNPJ)
-    if (cad?.nome) {
-      destNome = cad.nome
-    }
-  }
+  // Destinatário resolvido pela mesma função usada pela detecção de desmembres
+  const recipient = resolveNoteRecipient(f, nfe)
+  const emitNome = recipient.emitNome
+  const emitCNPJ = recipient.emitCNPJ
+  let destNome = recipient.destNome
+  const destCNPJ = recipient.destCNPJ
 
   // Verificação oficial de CNPJ Chave de Acesso x Destinatário
   const vCNPJ =
