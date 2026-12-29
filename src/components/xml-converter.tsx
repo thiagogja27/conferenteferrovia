@@ -1428,11 +1428,18 @@ export function XMLConverter() {
         XLSX.utils.book_append_sheet(workbook, itemsWorksheet, "Itens das Notas");
       }
 
-      XLSX.writeFile(workbook, `relatorio_nfe_${Date.now()}.xlsx`);
+      const sanitizedCompositionName = activeCompositionName
+        .trim()
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/\s+/g, '-');
+      const excelFileName = sanitizedCompositionName
+        ? `${sanitizedCompositionName}.xlsx`
+        : `relatorio_nfe_${Date.now()}.xlsx`;
+      XLSX.writeFile(workbook, excelFileName);
       logRealtimeActivity(
         'export_excel',
         'Exportação de Relatório em Excel com IA',
-        `Exportou relatório analítico contendo ${successfulFiles.length} notas (${pdfFiles.length} conferidas pela IA) em planilha Excel (.xlsx).`,
+        `Exportou relatório analítico contendo ${successfulFiles.length} notas (${pdfFiles.length} conferidas pela IA) em planilha Excel (${excelFileName}).`,
         { filesCount: successfulFiles.length, pdfCount: pdfFiles.length }
       );
     } catch (err: any) {
