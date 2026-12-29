@@ -473,11 +473,15 @@ export function XMLConverter() {
     originalPath: string,
     content: string
   ): Promise<ProcessedFile> => {
+    const resolvedFileName =
+      fileName?.trim() ||
+      originalPath?.trim().split(/[\\/]/).pop()?.trim() ||
+      'documento.xml'
     try {
       await ensureRemoteCadastrosLoaded()
       const data = normalizeNfeRecipient(parseNFE(content))
       return {
-        fileName,
+        fileName: resolvedFileName,
         originalPath,
         xmlContent: content,
         nfeData: data,
@@ -486,9 +490,9 @@ export function XMLConverter() {
         isPdf: false,
       }
     } catch (err) {
-      console.error(`Erro ao processar ${fileName}:`, err)
+      console.error(`Erro ao processar ${resolvedFileName}:`, err)
       return {
-        fileName,
+        fileName: resolvedFileName,
         originalPath,
         xmlContent: content,
         nfeData: null,
@@ -531,12 +535,17 @@ export function XMLConverter() {
       )
     }
 
+    const resolvedPdfFileName =
+      fileName?.trim() ||
+      originalPath?.trim().split(/[\\/]/).pop()?.trim() ||
+      'documento.pdf'
+
     try {
-      const fileToParse = fileOrBlob instanceof File ? fileOrBlob : new File([fileOrBlob], fileName, { type: 'application/pdf' })
-      const clientResult = await parsePdfClientSide(fileToParse, fileName)
+      const fileToParse = fileOrBlob instanceof File ? fileOrBlob : new File([fileOrBlob], resolvedPdfFileName, { type: 'application/pdf' })
+      const clientResult = await parsePdfClientSide(fileToParse, resolvedPdfFileName)
       const items = clientResult.items && clientResult.items.length > 0
         ? clientResult.items
-        : [{ fileName, xml: clientResult.xml, parsedData: clientResult.parsedData, nfeData: clientResult.nfeData }]
+        : [{ fileName: resolvedPdfFileName, xml: clientResult.xml, parsedData: clientResult.parsedData, nfeData: clientResult.nfeData }]
 
       const processedFiles = await Promise.all(items.map(async (it: any) => {
         const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
@@ -546,7 +555,7 @@ export function XMLConverter() {
             ? normalizeNfeRecipient(it.nfeData)
             : null
         return {
-          fileName: it.fileName || fileName,
+          fileName: it.fileName || resolvedPdfFileName,
           originalPath,
           xmlContent: resolved.xml || '',
           nfeData,
@@ -561,7 +570,7 @@ export function XMLConverter() {
       return applyDclTransbordo(processedFiles, clientResult.pdfText)
     } catch (clientErr: any) {
       return [{
-        fileName,
+        fileName: resolvedPdfFileName,
         originalPath,
         xmlContent: '',
         nfeData: null,
@@ -1093,6 +1102,28 @@ export function XMLConverter() {
     return Number(pesoFiscal) || 0;
   };
 
+  // Garante que a coluna "Arquivo" do Excel nunca fique vazia: usa o nome do arquivo,
+  // o caminho original ou, na falta de ambos, monta um nome no mesmo padrão do Rumo.
+  const getArquivoExportName = (file: ProcessedFile): string => {
+    const directName = (file.fileName || '').trim();
+    if (directName) return directName;
+
+    const pathBase = (file.originalPath || '').trim().split(/[\\/]/).pop()?.trim();
+    if (pathBase) return pathBase;
+
+    const parsed = file.parsedData || {};
+    const numeroNota = file.nfeData?.numero || parsed.nNF || parsed.numeroNota || parsed.nfe;
+    if (numeroNota) {
+      const composition = activeCompositionName.trim().replace(/\s+/g, '-');
+      return composition ? `${composition}_NF_${numeroNota}.xml` : `NF_${numeroNota}.xml`;
+    }
+
+    const chave = (file.nfeData?.chaveAcesso || parsed.chave || '').replace(/\D/g, '');
+    if (chave) return `NFE-${chave}.xml`;
+
+    return 'Nota Fiscal';
+  };
+
   const handleDownloadExcel = async () => {
     const successfulFiles = files.filter((f) => f.nfeData !== null);
     if (successfulFiles.length === 0) return;
@@ -1235,7 +1266,7 @@ export function XMLConverter() {
 
             const itemAudit = currentAuditMap[mainId] || currentAuditMap[file.fileName];
             aiAuditReportRows.push([
-              file.fileName,
+              getArquivoExportName(file),
               file.nfeData.numero,
               key,
               pesoFiscal,
@@ -1285,7 +1316,7 @@ export function XMLConverter() {
           const cfop = details.cfop && details.cfop !== "-" ? details.cfop : extractCfopFromNote(file);
 
           const rowData = [
-            file.fileName,
+            getArquivoExportName(file),
             isPdf ? 'PDF' : 'XML',
             key,
             vCNPJ.chaveCnpj || "N/I",
@@ -1321,7 +1352,7 @@ export function XMLConverter() {
 
           if (vCNPJ.confrontoChaveXDest === 'DIVERGENTES' || !vCNPJ.isValid) {
             divergentDataToExport.push([
-              file.fileName,
+              getArquivoExportName(file),
               isPdf ? 'PDF' : 'XML',
               key,
               vCNPJ.chaveCnpj || "N/I",
