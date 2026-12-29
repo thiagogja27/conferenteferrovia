@@ -1321,12 +1321,17 @@ export function subscribeToRemoteCadastros(): () => void {
 }
 
 const REMOTE_CADASTROS_TTL_MS = 30_000
+const REMOTE_CADASTROS_RETRY_MS = 5_000
 let remoteCadastrosLoadedAt = 0
+let remoteCadastrosFailedAt = 0
 let remoteCadastrosRequest: Promise<void> | null = null
 
 export async function ensureRemoteCadastrosLoaded(): Promise<void> {
   if (typeof window === 'undefined') return
-  if (Date.now() - remoteCadastrosLoadedAt < REMOTE_CADASTROS_TTL_MS) return
+  const now = Date.now()
+  if (now - remoteCadastrosLoadedAt < REMOTE_CADASTROS_TTL_MS) return
+  // Evita repetir a tentativa (e travar cada nota do lote) enquanto o Firebase está indisponível
+  if (remoteCadastrosFailedAt && now - remoteCadastrosFailedAt < REMOTE_CADASTROS_RETRY_MS) return
   if (remoteCadastrosRequest) return remoteCadastrosRequest
 
   const db = getDatabaseInstance()
@@ -1344,7 +1349,9 @@ export async function ensureRemoteCadastrosLoaded(): Promise<void> {
       mergeRemoteTransbordos(transSnapshot.val())
       mergeRemoteContracts(contractsSnapshot.val())
       remoteCadastrosLoadedAt = Date.now()
+      remoteCadastrosFailedAt = 0
     } catch (error) {
+      remoteCadastrosFailedAt = Date.now()
       console.warn('[Cadastros] Não foi possível carregar os cadastros do Firebase antes do processamento:', error)
     } finally {
       remoteCadastrosRequest = null

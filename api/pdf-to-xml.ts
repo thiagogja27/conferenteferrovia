@@ -1,4 +1,5 @@
 import { getPDFParse } from "./pdf-runtime";
+import { parseMultiDanfePdf } from "../src/lib/pdf-text-parser";
 
 function cleanControlChars(val: any): any {
   if (typeof val === "string") {
@@ -23,6 +24,7 @@ export const config = {
       sizeLimit: "25mb",
     },
   },
+  maxDuration: 60,
 };
 
 export default async function handler(req: any, res: any) {
@@ -61,6 +63,7 @@ export default async function handler(req: any, res: any) {
     const pdfBuffer = Buffer.from(fileBase64, "base64");
     let text = "";
     let pages: { num: number; text: string }[] = [];
+    const pdfName = fileName || "documento.pdf";
 
     const parser = new PDFParse({ data: pdfBuffer });
     try {
@@ -71,11 +74,15 @@ export default async function handler(req: any, res: any) {
       await parser.destroy();
     }
 
+    const { items, xml, data } = parseMultiDanfePdf(text, pdfName, pages);
+
     return res.status(200).json(
       cleanControlChars({
-        text,
-        pages,
-        fileName: fileName || "documento.pdf",
+        xml,
+        fileName: pdfName.replace(/\.pdf$/i, ".xml"),
+        parsedData: data,
+        items,
+        pdfTextoOriginal: text,
       })
     );
   } catch (err: any) {

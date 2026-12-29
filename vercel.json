@@ -6,6 +6,10 @@
     "api/parse-rumo-pdf.ts": {
       "memory": 1024,
       "maxDuration": 60
+    },
+    "api/pdf-to-xml.ts": {
+      "memory": 1024,
+      "maxDuration": 60
     }
   },
   "rewrites": [

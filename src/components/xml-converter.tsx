@@ -14,7 +14,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { parseNFE, verifyChaveCNPJ, extractCfopFromNote, type NFEData } from '@/lib/nfe-parser'
-import { extractPdfTextWithPdfJs, parsePdfClientSide } from '@/lib/client-pdf-parser'
+import { parsePdfClientSide } from '@/lib/client-pdf-parser'
 import { getDclTransbordoInfo } from '@/lib/dcl-transbordo-parser'
 import { normalizeNfeRecipient, prioritizeSavedRecipient } from '@/lib/pdf-recipient-resolution'
 import { deduplicateNfesByAccessKey } from '@/lib/nfe-deduplication'
@@ -499,38 +499,23 @@ export function XMLConverter() {
     }
   }
 
-  const fileToBase64 = (file: File | Blob): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const result = reader.result as string
-        const base64 = result.split(',')[1] || result
-        resolve(base64)
-      }
-      reader.onerror = (error) => reject(error)
-      reader.readAsDataURL(file)
-    })
-  }
-
   const convertPDFToXMLAndParse = async (
     fileName: string,
     originalPath: string,
     fileOrBlob: File | Blob,
     railway: Ferrovia
   ): Promise<ProcessedFile[]> => {
-    const dclTransbordoPromise = railway === 'RUMO'
-      ? fileOrBlob.arrayBuffer()
-          .then(extractPdfTextWithPdfJs)
-          .then(({ text }) => getDclTransbordoInfo(text))
-          .catch((err) => {
-            console.warn(`Não foi possível extrair o DCL de ${fileName}:`, err)
-            return null
-          })
-      : null
-    const applyDclTransbordo = async (processedFiles: ProcessedFile[]) => {
-      if (!dclTransbordoPromise) return processedFiles
-      const dclInfo = await dclTransbordoPromise
-      if (!dclInfo?.hasDcl) return processedFiles
+    const applyDclTransbordo = (processedFiles: ProcessedFile[], pdfText: string): ProcessedFile[] => {
+      if (railway !== 'RUMO' || !pdfText) return processedFiles
+
+      let dclInfo
+      try {
+        dclInfo = getDclTransbordoInfo(pdfText)
+      } catch (err) {
+        console.warn(`Não foi possível extrair o DCL de ${fileName}:`, err)
+        return processedFiles
+      }
+      if (!dclInfo.hasDcl) return processedFiles
 
       return processedFiles.map((processedFile) => processedFile.nfeData
         ? {
@@ -546,128 +531,36 @@ export function XMLConverter() {
       )
     }
 
-    let apiSuccess = false
-    let data: any = null
-
     try {
-      const base64Data = await fileToBase64(fileOrBlob)
-      const response = await fetch('/api/pdf-to-xml', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileBase64: base64Data, fileName }),
-      })
+      const fileToParse = fileOrBlob instanceof File ? fileOrBlob : new File([fileOrBlob], fileName, { type: 'application/pdf' })
+      const clientResult = await parsePdfClientSide(fileToParse, fileName)
+      const items = clientResult.items && clientResult.items.length > 0
+        ? clientResult.items
+        : [{ fileName, xml: clientResult.xml, parsedData: clientResult.parsedData, nfeData: clientResult.nfeData }]
 
-      if (response.ok) {
-        const responseText = await response.text()
-        try {
-          data = JSON.parse(responseText)
-          if (data && (data.xml || (data.items && data.items.length > 0))) {
-            apiSuccess = true
-          }
-        } catch (parseErr) {
-          try {
-            const cleanedText = responseText.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-            data = JSON.parse(cleanedText)
-            if (data && (data.xml || (data.items && data.items.length > 0))) {
-              apiSuccess = true
-            }
-          } catch (retryErr) {
-            // Ignora falha de parse do servidor e usa fallback do cliente
-          }
-        }
-      }
-    } catch (apiErr) {
-      // Servidor inacessível, cai no processamento direto no navegador
-    }
-
-    if (apiSuccess && data) {
-      if (data.items && Array.isArray(data.items) && data.items.length > 0) {
-        const processedFiles = await Promise.all(data.items.map(async (it: any) => {
-          const resolved = await prioritizeSavedRecipient({
-            xml: it.xml,
-            parsedData: it.parsedData || data.parsedData,
-          })
-          const nfeData = resolved.xml ? normalizeNfeRecipient(parseNFE(resolved.xml)) : null
-          return {
-            fileName: it.fileName || fileName,
-            originalPath,
-            xmlContent: resolved.xml,
-            nfeData,
-            error: nfeData ? null : 'Não foi possível interpretar os dados do PDF.',
-            fileType: 'pdf' as const,
-            isPdf: true,
-            parsedData: resolved.parsedData,
-            rawSnippet: resolved.parsedData?.rawSnippet || '',
-          }
-        }))
-        return applyDclTransbordo(processedFiles)
-      }
-
-      if (data.xml) {
-        const resolved = await prioritizeSavedRecipient({ xml: data.xml, parsedData: data.parsedData })
-        const nfeData = resolved.xml ? normalizeNfeRecipient(parseNFE(resolved.xml)) : null
-        return applyDclTransbordo([{
-          fileName,
+      const processedFiles = await Promise.all(items.map(async (it: any) => {
+        const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
+        const nfeData = resolved.xml
+          ? normalizeNfeRecipient(parseNFE(resolved.xml))
+          : it.nfeData
+            ? normalizeNfeRecipient(it.nfeData)
+            : null
+        return {
+          fileName: it.fileName || fileName,
           originalPath,
-          xmlContent: resolved.xml,
+          xmlContent: resolved.xml || '',
           nfeData,
           error: nfeData ? null : 'Não foi possível interpretar os dados do PDF.',
           fileType: 'pdf' as const,
           isPdf: true,
           parsedData: resolved.parsedData,
           rawSnippet: resolved.parsedData?.rawSnippet || '',
-        }])
-      }
-    }
+        }
+      }))
 
-    // Fallback 100% no navegador (Client-Side) com pdfjs-dist
-    try {
-      const fileToParse = fileOrBlob instanceof File ? fileOrBlob : new File([fileOrBlob], fileName, { type: 'application/pdf' })
-      const clientResult = await parsePdfClientSide(fileToParse, fileName)
-
-      if (clientResult.items && clientResult.items.length > 0) {
-        const processedFiles = await Promise.all(clientResult.items.map(async (it: any) => {
-          const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
-          return {
-            fileName: it.fileName || fileName,
-            originalPath,
-            xmlContent: resolved.xml,
-            nfeData: resolved.xml
-              ? normalizeNfeRecipient(parseNFE(resolved.xml))
-              : it.nfeData
-                ? normalizeNfeRecipient(it.nfeData)
-                : null,
-            error: resolved.xml ? null : 'Não foi possível interpretar os dados do PDF.',
-            fileType: 'pdf' as const,
-            isPdf: true,
-            parsedData: resolved.parsedData,
-            rawSnippet: resolved.parsedData?.rawSnippet || '',
-          }
-        }))
-        return applyDclTransbordo(processedFiles)
-      }
-
-      const resolved = await prioritizeSavedRecipient({
-        xml: clientResult.xml,
-        parsedData: clientResult.parsedData,
-      })
-      return applyDclTransbordo([{
-        fileName,
-        originalPath,
-        xmlContent: resolved.xml || '',
-        nfeData: resolved.xml
-          ? normalizeNfeRecipient(parseNFE(resolved.xml))
-          : clientResult.nfeData
-            ? normalizeNfeRecipient(clientResult.nfeData)
-            : null,
-        error: resolved.xml ? null : 'Não foi possível interpretar os dados do PDF.',
-        fileType: 'pdf' as const,
-        isPdf: true,
-        parsedData: resolved.parsedData,
-        rawSnippet: resolved.parsedData?.rawSnippet || '',
-      }])
+      return applyDclTransbordo(processedFiles, clientResult.pdfText)
     } catch (clientErr: any) {
-      return applyDclTransbordo([{
+      return [{
         fileName,
         originalPath,
         xmlContent: '',
@@ -675,7 +568,7 @@ export function XMLConverter() {
         error: clientErr.message || 'Erro ao processar PDF.',
         fileType: 'pdf' as const,
         isPdf: true,
-      }])
+      }]
     }
   }
 
@@ -790,7 +683,7 @@ export function XMLConverter() {
     }
 
     if (pdfQueue.length > 0 && !isAborted()) {
-      const CONCURRENCY_LIMIT = 6
+      const CONCURRENCY_LIMIT = 8
       const pdfWorker = async () => {
         while (pdfQueue.length > 0) {
           if (isAborted()) {
@@ -894,7 +787,7 @@ export function XMLConverter() {
     }
 
     let results = deduplicateNfesByAccessKey(directResults)
-    const CONCURRENCY_LIMIT = 6
+    const CONCURRENCY_LIMIT = 8
     const pdfQueue = workItems.filter(w => w.type === 'pdf')
 
     // Process XMLs and unsupported immediately

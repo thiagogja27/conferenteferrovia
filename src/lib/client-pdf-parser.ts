@@ -35,7 +35,9 @@ export async function extractPdfTextWithPdfJs(arrayBuffer: ArrayBuffer): Promise
     if (typeof window !== 'undefined' && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
       pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerSrc
     }
-    const data = new Uint8Array(arrayBuffer)
+    // O pdfjs transfere (desanexa) o buffer recebido; usamos uma cópia para que o
+    // extrator nativo de fallback ainda possa ler o arrayBuffer original.
+    const data = new Uint8Array(arrayBuffer.slice(0))
     const loadingTask = pdfjsLib.getDocument({
       data,
       useSystemFonts: true,
@@ -186,7 +188,63 @@ export async function extractPdfTextClientPure(arrayBuffer: ArrayBuffer): Promis
   return { text: extractedText, pages }
 }
 
-export async function parsePdfClientSide(fileOrBuffer: File | ArrayBuffer | Uint8Array, fileName: string) {
+export interface ParsedPdfItem {
+  fileName?: string
+  xml?: string
+  parsedData?: any
+  nfeData?: any
+}
+
+export interface ParsedPdfResult {
+  xml?: string
+  fileName: string
+  parsedData?: any
+  items: ParsedPdfItem[]
+  nfeData: any
+  pdfText: string
+}
+
+function withParsedNfe(items: any[]): ParsedPdfItem[] {
+  return (items || []).map((it: any) => {
+    if (it.nfeData) return it
+    let nfeData = null
+    if (it.xml) {
+      try {
+        nfeData = parseNFE(it.xml)
+      } catch (e) {}
+    }
+    return { ...it, nfeData }
+  })
+}
+
+function buildParsedPdfResult(
+  parsed: { items?: any[]; xml?: string; data?: any },
+  fileName: string,
+  pdfText: string
+): ParsedPdfResult {
+  let nfeData = null
+  if (parsed.xml) {
+    try {
+      nfeData = parseNFE(parsed.xml)
+    } catch (e) {}
+  }
+
+  return {
+    xml: parsed.xml,
+    fileName: fileName ? fileName.replace(/\.pdf$/i, '.xml') : 'convertido.xml',
+    parsedData: parsed.data,
+    items: withParsedNfe(parsed.items || []),
+    nfeData,
+    pdfText,
+  }
+}
+
+/**
+ * Extrai o texto e interpreta a DANFE fazendo uma única chamada ao servidor.
+ * Se a API não responder (ou retornar apenas o texto extraído), a interpretação
+ * acontece no próprio navegador com o pdfjs-dist, mantendo as mesmas validações.
+ */
+export async function parsePdfClientSide(fileOrBuffer: File | ArrayBuffer | Uint8Array, fileName: string): Promise<ParsedPdfResult> {
   let arrayBuffer: ArrayBuffer
   if (fileOrBuffer instanceof File) {
     arrayBuffer = await fileOrBuffer.arrayBuffer()
@@ -201,7 +259,7 @@ export async function parsePdfClientSide(fileOrBuffer: File | ArrayBuffer | Uint
 
   const base64 = arrayBufferToBase64(arrayBuffer)
 
-  // 1. Tentar via endpoint /api/pdf-to-xml (compatível com Express e Vercel Serverless)
+  // 1. Chamada única ao servidor (Express local ou Vercel Serverless)
   try {
     const response = await fetch('/api/pdf-to-xml', {
       method: 'POST',
@@ -212,105 +270,31 @@ export async function parsePdfClientSide(fileOrBuffer: File | ArrayBuffer | Uint
     const contentType = response.headers.get('content-type') || ''
     if (response.ok && contentType.includes('application/json')) {
       const resData = await response.json()
+      const pdfText: string = resData?.pdfTextoOriginal || resData?.text || ''
+
       if (resData && (resData.xml || (resData.items && resData.items.length > 0))) {
-        const itemsWithNFe = (resData.items || []).map((it: any) => {
-          let nfeData = null
-          if (it.xml) {
-            try {
-              nfeData = parseNFE(it.xml)
-            } catch (e) {}
-          }
-          return { ...it, nfeData }
-        })
-
-        let nfeData = null
-        if (resData.xml) {
-          try {
-            nfeData = parseNFE(resData.xml)
-          } catch (e) {}
-        }
-
+        const result = buildParsedPdfResult(
+          { items: resData.items || [], xml: resData.xml, data: resData.parsedData },
+          fileName,
+          pdfText
+        )
         return {
-          xml: resData.xml,
-          fileName: resData.fileName || (fileName ? fileName.replace(/\.pdf$/i, '.xml') : 'convertido.xml'),
-          parsedData: resData.parsedData,
-          items: itemsWithNFe,
-          nfeData,
+          ...result,
+          fileName: resData.fileName || result.fileName,
         }
+      }
+
+      if (pdfText) {
+        const parsed = parseMultiDanfePdf(pdfText, fileName, resData.pages || [])
+        return buildParsedPdfResult(parsed, fileName, pdfText)
       }
     }
   } catch (apiErr) {
-    console.warn('API /api/pdf-to-xml indisponível, tentando próximo nível...', apiErr)
+    console.warn('API /api/pdf-to-xml indisponível, usando extração local no navegador...', apiErr)
   }
 
-  // 2. Tentar via endpoint /api/parse-pdf-text
-  try {
-    const response = await fetch('/api/parse-pdf-text', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fileBase64: base64, fileName }),
-    })
-
-    const contentType = response.headers.get('content-type') || ''
-    if (response.ok && contentType.includes('application/json')) {
-      const res = await response.json()
-      if (res && res.text) {
-        const { items, xml, data } = parseMultiDanfePdf(res.text || '', fileName, res.pages || [])
-        const itemsWithNFe = items.map((it) => {
-          let nfeData = null
-          if (it.xml) {
-            try {
-              nfeData = parseNFE(it.xml)
-            } catch (e) {}
-          }
-          return { ...it, nfeData }
-        })
-
-        let nfeData = null
-        if (xml) {
-          try {
-            nfeData = parseNFE(xml)
-          } catch (e) {}
-        }
-
-        return {
-          xml,
-          fileName: fileName ? fileName.replace(/\.pdf$/i, '.xml') : 'convertido.xml',
-          parsedData: data,
-          items: itemsWithNFe,
-          nfeData,
-        }
-      }
-    }
-  } catch (textApiErr) {
-    console.warn('API /api/parse-pdf-text indisponível, usando extração local nativa...', textApiErr)
-  }
-
-  // 3. Fallback Client-Side no Navegador (com pdfjs-dist para Vercel / Ambientes Estáticos)
+  // 2. Fallback 100% no navegador com pdfjs-dist
   const localRes = await extractPdfTextWithPdfJs(arrayBuffer)
-  const { items, xml, data } = parseMultiDanfePdf(localRes.text || '', fileName, localRes.pages || [])
-  const itemsWithNFe = items.map((it) => {
-    let nfeData = null
-    if (it.xml) {
-      try {
-        nfeData = parseNFE(it.xml)
-      } catch (e) {}
-    }
-    return { ...it, nfeData }
-  })
-
-  let nfeData = null
-  if (xml) {
-    try {
-      nfeData = parseNFE(xml)
-    } catch (e) {}
-  }
-
-  return {
-    xml,
-    fileName: fileName ? fileName.replace(/\.pdf$/i, '.xml') : 'convertido.xml',
-    parsedData: data,
-    items: itemsWithNFe,
-    nfeData,
-  }
+  const parsed = parseMultiDanfePdf(localRes.text || '', fileName, localRes.pages || [])
+  return buildParsedPdfResult(parsed, fileName, localRes.text || '')
 }

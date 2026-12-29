@@ -418,153 +418,44 @@ export function PDFToXMLConverter({ onAnalyzeXML, onOpenDocumentation }: PDFToXM
   const activeProcessSessionRef = useRef<number>(0)
   const isCancelledRef = useRef<boolean>(false)
 
-  // Função auxiliar para converter arquivos para Base64 de forma assíncrona
-  const fileToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.readAsDataURL(file)
-      reader.onload = () => {
-        const base64String = reader.result as string
-        const cleanBase64 = base64String.split(',')[1]
-        resolve(cleanBase64)
-      }
-      reader.onerror = (error) => reject(error)
-    })
-  }
-
   // =========================================================================
   // MODO 1: CONVERTER PDF PARA XML
   // =========================================================================
   const convertSinglePDF = async (file: File): Promise<PDFConversionResult[]> => {
-    let apiSuccess = false
-    let data: any = null
-
-    try {
-      const base64Data = await fileToBase64(file)
-      const response = await fetch('/api/pdf-to-xml', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          fileBase64: base64Data,
-          fileName: file.name,
-        }),
-      })
-
-      if (response.ok) {
-        const responseText = await response.text()
-        try {
-          data = JSON.parse(responseText)
-          if (data && (data.xml || (data.items && data.items.length > 0))) {
-            apiSuccess = true
-          }
-        } catch (parseErr) {
-          try {
-            const cleanedText = responseText.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-            data = JSON.parse(cleanedText)
-            if (data && (data.xml || (data.items && data.items.length > 0))) {
-              apiSuccess = true
-            }
-          } catch (retryErr) {
-            // Ignora falha de parse do servidor e usa fallback do cliente
-          }
-        }
-      }
-    } catch (apiErr) {
-      // Servidor inacessível, cai no processamento direto no navegador
-    }
-
     const fileOrigPath = (file as any).originalPath || (file as any).filePath || file.webkitRelativePath || file.name
 
-    if (apiSuccess && data) {
-      if (data.items && Array.isArray(data.items) && data.items.length > 0) {
-        return Promise.all(data.items.map(async (it: any) => {
-          const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
-          let nfeData: any = null
-          if (resolved.xml) {
-            try {
-              nfeData = normalizeNfeRecipient(parseNFE(resolved.xml))
-            } catch (e) {}
-          }
-          return {
-            fileName: it.fileName || file.name,
-            filePath: fileOrigPath,
-            originalPath: fileOrigPath,
-            fileType: 'pdf' as const,
-            xmlContent: resolved.xml,
-            error: null,
-            isProcessing: false,
-            parsedData: resolved.parsedData,
-            nfeData,
-          }
-        }))
-      }
-
-      const resolved = await prioritizeSavedRecipient({ xml: data.xml, parsedData: data.parsedData })
+    const buildResult = (resolved: { xml?: string; parsedData?: any }, it: any): PDFConversionResult => {
       let nfeData: any = null
       if (resolved.xml) {
         try {
           nfeData = normalizeNfeRecipient(parseNFE(resolved.xml))
         } catch (e) {}
+      } else if (it?.nfeData) {
+        nfeData = normalizeNfeRecipient(it.nfeData)
       }
-
-      return [{
-        fileName: file.name,
+      return {
+        fileName: it?.fileName || file.name,
         filePath: fileOrigPath,
         originalPath: fileOrigPath,
         fileType: 'pdf' as const,
-        xmlContent: resolved.xml,
+        xmlContent: resolved.xml || null,
         error: null,
         isProcessing: false,
         parsedData: resolved.parsedData,
         nfeData,
-      }]
+      }
     }
 
-    // Fallback 100% no navegador (Client-Side) com pdfjs-dist
     try {
       const clientResult = await parsePdfClientSide(file, file.name)
-      if (clientResult.items && clientResult.items.length > 0) {
-        return Promise.all(clientResult.items.map(async (it: any) => {
-          const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
-          return {
-            fileName: it.fileName || file.name,
-            filePath: fileOrigPath,
-            originalPath: fileOrigPath,
-            fileType: 'pdf' as const,
-            xmlContent: resolved.xml,
-            error: null,
-            isProcessing: false,
-            parsedData: resolved.parsedData,
-            nfeData: resolved.xml
-              ? normalizeNfeRecipient(parseNFE(resolved.xml))
-              : it.nfeData
-                ? normalizeNfeRecipient(it.nfeData)
-                : null,
-          }
-        }))
-      }
+      const items = clientResult.items && clientResult.items.length > 0
+        ? clientResult.items
+        : [{ fileName: file.name, xml: clientResult.xml, parsedData: clientResult.parsedData, nfeData: clientResult.nfeData }]
 
-      const resolved = await prioritizeSavedRecipient({
-        xml: clientResult.xml,
-        parsedData: clientResult.parsedData,
-      })
-      return [{
-        fileName: file.name,
-        filePath: fileOrigPath,
-        originalPath: fileOrigPath,
-        fileType: 'pdf' as const,
-        xmlContent: resolved.xml,
-        error: null,
-        isProcessing: false,
-        parsedData: resolved.parsedData,
-        nfeData: resolved.xml
-          ? normalizeNfeRecipient(parseNFE(resolved.xml))
-          : clientResult.nfeData
-            ? normalizeNfeRecipient(clientResult.nfeData)
-            : null,
-      }]
+      return Promise.all(items.map(async (it: any) => {
+        const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
+        return buildResult(resolved, it)
+      }))
     } catch (clientErr: any) {
       console.error(`Erro ao converter ${file.name} no cliente:`, clientErr)
       return [{
