@@ -2773,6 +2773,7 @@ export function XMLConverter() {
                 <ChaveDestinatarioDashboard
                   files={files}
                   compositionName={activeCompositionName}
+                  railway={selectedRailway}
                 />
               </TabsContent>
             )}
