@@ -148,9 +148,6 @@ export function SuggestionsPanel({ onClose, onNotify }: SuggestionsPanelProps) {
               <MessageSquarePlus className="h-5 w-5" />
             </div>
             <div>
-              <CardTitle className="text-base sm:text-lg font-bold flex items-center gap-2">
-                Caixa de Sugestões & Atendimento Operacional
-              </CardTitle>
               <CardDescription className="text-xs text-zinc-500 dark:text-zinc-400">
                 Envie dúvidas, ideias e mensagens para o supervisor responder diretamente pelo Monitor em tempo real.
               </CardDescription>

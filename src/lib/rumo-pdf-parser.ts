@@ -1,4 +1,5 @@
-import * as XLSX from 'xlsx'
+import ExcelJS from 'exceljs'
+import { applyDesmembreGroupColors, downloadExcelWorkbook, workbookToBase64 } from './desmembre-excel-utils'
 
 export interface RumoExtractionResult {
   aoaData: string[][]
@@ -295,37 +296,36 @@ export function generateRumoWorkbook(
   tableData: string[][],
   desmembreRows: string[][],
   cnpjData: string[][]
-): XLSX.WorkBook {
-  const wb = XLSX.utils.book_new()
+): ExcelJS.Workbook {
+  const wb = new ExcelJS.Workbook()
 
   if (tableData && tableData.length > 0) {
-    const ws = XLSX.utils.aoa_to_sheet(tableData)
-    XLSX.utils.book_append_sheet(wb, ws, 'Dados')
+    wb.addWorksheet('Dados').addRows(tableData)
   }
 
   if (desmembreRows && desmembreRows.length > 1) {
-    const wsDesmembre = XLSX.utils.aoa_to_sheet(desmembreRows)
-    XLSX.utils.book_append_sheet(wb, wsDesmembre, 'Desmembres')
+    const wsDesmembre = wb.addWorksheet('Desmembres')
+    wsDesmembre.addRows(desmembreRows)
+    applyDesmembreGroupColors(wsDesmembre)
   }
 
   if (cnpjData && cnpjData.length > 1) {
-    const wsCnpj = XLSX.utils.aoa_to_sheet(cnpjData)
-    XLSX.utils.book_append_sheet(wb, wsCnpj, 'CNPJ')
+    wb.addWorksheet('CNPJ').addRows(cnpjData)
   }
 
   return wb
 }
 
-export function exportRumoExcelFile(
+export async function exportRumoExcelFile(
   tableData: string[][],
   desmembreRows: string[][],
   cnpjData: string[][],
   fileName: string
-) {
+): Promise<void> {
   const wb = generateRumoWorkbook(tableData, desmembreRows, cnpjData)
-  XLSX.writeFile(wb, fileName || 'resumo-composicao.xlsx')
+  await downloadExcelWorkbook(wb, fileName || 'resumo-composicao.xlsx')
 }
 
-export function buildRumoExcelBase64(wb: XLSX.WorkBook): string {
-  return XLSX.write(wb, { bookType: 'xlsx', type: 'base64' })
+export function buildRumoExcelBase64(wb: ExcelJS.Workbook): Promise<string> {
+  return workbookToBase64(wb)
 }

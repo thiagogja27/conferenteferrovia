@@ -1,7 +1,25 @@
 /**
  * Utilitários para higienização, normalização e agrupamento de Destinatários de Notas Fiscais (NF-e / DANFE).
  */
-import { matchDestinatarioFromTextOrCnpj } from '@/lib/cadastros-logisticos-service'
+import { isCarrierCnpjRoot, matchDestinatarioFromTextOrCnpj } from '@/lib/cadastros-logisticos-service'
+
+export const DEST_LABEL_CNPJ_NAO_CADASTRADO = 'CNPJ NÃO CADASTRADO'
+export const DEST_LABEL_NAO_ENCONTRADO_NA_NOTA = 'NÃO ENCONTRADO NA NOTA'
+
+/**
+ * Rótulos de pendência de Destinatário: indicam que a nota não traz um destinatário
+ * vinculado a um cadastro (não devem ser tratados como nome de empresa).
+ */
+export function getDestinatarioStatusLabel(name?: string): string | null {
+  const normalized = (name || '').trim().toUpperCase()
+  if (normalized === DEST_LABEL_CNPJ_NAO_CADASTRADO) return DEST_LABEL_CNPJ_NAO_CADASTRADO
+  if (normalized === DEST_LABEL_NAO_ENCONTRADO_NA_NOTA) return DEST_LABEL_NAO_ENCONTRADO_NA_NOTA
+  return null
+}
+
+export function isDestinatarioSemCadastroLabel(name?: string): boolean {
+  return Boolean(getDestinatarioStatusLabel(name))
+}
 
 export function formatCNPJ(cnpj: string): string {
   const digits = (cnpj || '').replace(/\D/g, '')
@@ -28,16 +46,42 @@ export function isCarrierCnpj(cnpj?: string, contextTranspCnpj?: string): boolea
   if (contextTranspCnpj && digits === contextTranspCnpj.replace(/\D/g, '')) {
     return true
   }
-  return /^(?:02387241|10991380|49964752|13370835|52618139|04286197|04721589|00414545)/.test(digits)
+  return isCarrierCnpjRoot(digits)
+}
+
+export function isInvalidRecipientName(name?: string): boolean {
+  if (!name) return true
+  const trimmed = name.trim()
+  if (trimmed.length < 3) return true
+  if (isDestinatarioSemCadastroLabel(trimmed)) return true
+  // Se for UF + Inscrição Estadual (ex: "MG 3448766990054", "SP 123456789") ou apenas dígitos
+  if (/^[A-Z]{2}\s+\d{6,16}$/i.test(trimmed)) return true
+  if (/^\d{6,16}$/.test(trimmed.replace(/\s+/g, ''))) return true
+  if (/^\d{2}\.?\d{3}-?\d{3}$/.test(trimmed)) return true
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}(\s+\d{1,2}:\d{2}(:\d{2})?)?$/.test(trimmed)) return true
+  if (/^(?:R\$\s*)?\d{1,3}(?:\.\d{3})*,\d{2}$/.test(trimmed)) return true
+  if (/^(?:N[ÃA]O\s+INFORMAD[OA]|SEM\s+(?:CNPJ|CPF)|DESTINAT[ÁA]RIO\s+N[ÃA]O\s+IDENTIFICAD[OA])$/i.test(trimmed)) return true
+  if (
+    /^(?:NOME|RAZ[ÃA]O|SOCIAL|DESTINAT|REMETENT|ENDERE|BAIRRO|MUNIC|CNPJ|CPF|CEP|INSC|UF|TELEFONE|FONE|DATA|CÁLCULO|CALCULO|VALOR|QUANTIDADE|ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO|VOLUMES|TRANSPORTADOR|FRETE|BASE|-?ENTRADA|-?SA[IÍ]DA|DOCUMENTOAUXILIAR)/i.test(
+      trimmed
+    )
+  ) {
+    return true
+  }
+  return false
 }
 
 export function sanitizeDestinatarioNome(
   rawNome?: string,
   rawCnpj?: string,
-  _fullText?: string,
-  fallbackEmitNome?: string,
-  fallbackEmitCnpj?: string
+  fullText?: string,
+  _fallbackEmitNome?: string,
+  fallbackEmitCnpj?: string,
+  excludeCnpjs?: Iterable<string>
 ): string {
+  const rawName = (rawNome || '').trim()
+  const rawLabel = getDestinatarioStatusLabel(rawName)
+  const isCepOnly = /^\d{2}\.?\\d{3}-?\d{3}$/.test(rawName)
   let nome = (rawNome || '')
     .trim()
     .replace(
@@ -51,40 +95,35 @@ export function sanitizeDestinatarioNome(
     .replace(/[:=\-.,;/]+$/, '')
     .trim()
 
-  const catalogMatch = matchDestinatarioFromTextOrCnpj(nome, rawCnpj)
+  if (isInvalidRecipientName(nome)) {
+    nome = ''
+  }
+
+  const catalogMatch = matchDestinatarioFromTextOrCnpj(nome, rawCnpj, fullText, {
+    emitenteCnpj: fallbackEmitCnpj,
+    excludeCnpjs,
+  })
   if (catalogMatch) return catalogMatch
 
   const cnpjClean = (rawCnpj || '').replace(/\D/g, '')
-  const emitCnpjClean = (fallbackEmitCnpj || '').replace(/\D/g, '')
+  const hasUnregisteredRecipientCnpj = cnpjClean.length === 14 && !isCarrierCnpj(cnpjClean)
 
-  // Se o destinatário não foi identificado no campo OU é o mesmo do remetente
-  // (ex: notas onde o cabeçalho é REMETENTE/DESTINATÁRIO ou DESTINATÁRIO/REMETENTE, ou remessas/transferências entre filiais)
-  const isSameCompanyOrEmpty =
-    !nome ||
-    nome.length < 3 ||
-    nome === 'DESTINATARIO NAO IDENTIFICADO' ||
-    /QUANTIDADE|ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO|VOLUMES|TRANSPORTADOR|FRETE|C[AÁ]LCULO|BASE|VALOR|-?ENTRADA|-?SA[IÍ]DA|DOCUMENTOAUXILIAR/i.test(nome) ||
-    (cnpjClean && emitCnpjClean && (cnpjClean === emitCnpjClean || cnpjClean.slice(0, 8) === emitCnpjClean.slice(0, 8)))
+  // Re-sanitização de um rótulo de pendência (já aplicado antes): preserva o rótulo
+  // em vez de trocá-lo pelo nome do emitente, a menos que o CNPJ agora identifique o cadastro.
+  if (rawLabel) {
+    return hasUnregisteredRecipientCnpj ? DEST_LABEL_CNPJ_NAO_CADASTRADO : rawLabel
+  }
 
-  if (isSameCompanyOrEmpty) {
-    if (emitCnpjClean.startsWith('60498706')) {
-      return 'CARGILL AGRICOLA SA'
-    }
-    if (fallbackEmitNome) {
-      const cleanEmit = fallbackEmitNome
-        .trim()
-        .replace(/[:=\-.,;/]+$/, '')
-        .trim()
-      if (cleanEmit.length >= 3 && !/QUANTIDADE|ESP[EÉ]CIE|VOLUMES|-?ENTRADA|-?SA[IÍ]DA|DOCUMENTOAUXILIAR|S[EÉ]RIE/i.test(cleanEmit)) {
-        return cleanEmit.toUpperCase()
-      }
-    }
+  // O destinatário só é reconhecido quando o CNPJ/razão social consta no banco de cadastros.
+  // Sem cadastro, a pendência é sinalizada mesmo que o CNPJ seja o do próprio emitente.
+  if (hasUnregisteredRecipientCnpj || isCepOnly) {
+    return DEST_LABEL_CNPJ_NAO_CADASTRADO
   }
 
   if (
     !nome ||
     nome.length < 3 ||
-    /QUANTIDADE|ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO|VOLUMES|TRANSPORTADOR|FRETE|C[AÁ]LCULO|BASE|VALOR|-?ENTRADA|-?SA[IÍ]DA|DOCUMENTOAUXILIAR/i.test(nome)
+    isInvalidRecipientName(nome)
   ) {
     return 'Não informado'
   }

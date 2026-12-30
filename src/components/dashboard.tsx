@@ -5,9 +5,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
+import { extractCfopFromNote, extractMercadoria, extractNcmFromNote, parseNFE, verifyChaveCNPJ, type NFEData } from "@/lib/nfe-parser"
 import { type ParsedNFeData } from "@/lib/pdf-text-parser"
 import { ChaveDestinatarioDashboard } from "@/components/chave-destinatario-dashboard"
+import { resolveNoteRecipient } from "@/lib/note-recipient"
 import {
   auditarLogisticaComIA,
   type LogisticsAuditInputItem,
@@ -16,18 +17,18 @@ import {
 } from "@/lib/logistics-ai-auditor"
 import {
   sanitizeDestinatarioNome,
-  formatCNPJ,
   extractCNPJFilial,
-  isCarrierCnpj,
+  isDestinatarioSemCadastroLabel,
 } from "@/lib/destinatario-utils"
 import {
   getDestinatarioContractByCnpj,
   getDestinatarioNomenclatureByCnpj,
   getRemetenteNomenclatureByCnpj,
-  matchTransbordoFromText,
   subscribeCadastrosChanges,
+  resolveDestinatarioCadastro,
 } from "@/lib/cadastros-logisticos-service"
-import { getExplicitGuarujaTerminalCode, isUltrafertil } from "@/lib/terminal-utils"
+import { resolveTransbordoForDigitacaoNote } from "@/lib/cadastros-logisticos-service"
+import { extractTerminalFromDeliveryRule, getExplicitGuarujaTerminalCode } from "@/lib/terminal-utils"
 
 import {
   BarChart,
@@ -73,10 +74,15 @@ import {
 import {
   extractVagoesFromDocument,
   extractFolderName,
+  compareFolderSequence,
   getVagaoNumeralKey,
   TRANSBORDO_VAGAO_COLORS,
   type ExtractedVagao,
 } from "@/lib/vagao-utils"
+import {
+  exportNotasTransbordoPorPlaca,
+  type TransbordoPlacaExportRow,
+} from "@/lib/transbordo-placa-export"
 
 export interface DashboardFileItem {
   fileName?: string
@@ -91,6 +97,7 @@ export interface DashboardFileItem {
 
 interface DashboardProps {
   files: DashboardFileItem[]
+  compositionName?: string
 }
 
 const COLORS = [
@@ -113,6 +120,9 @@ export function getNoteDetails(
   let nfe = f.nfeData
   const parsed = f.parsedData
   const rawXml = f.xmlContent || f.xmlGerado || ""
+  const rawSnippet = [f.rawSnippet, parsed?.rawSnippet]
+    .filter((snippet): snippet is string => typeof snippet === "string" && Boolean(snippet.trim()))
+    .join(" ")
 
   if (!nfe && rawXml) {
     try {
@@ -125,66 +135,14 @@ export function getNoteDetails(
   const chave = nfe?.chaveAcesso || parsed?.chave || "Sem Chave"
   const dataEmissao = nfe?.dataEmissao || parsed?.dhEmi || "Não informada"
 
-  let emitNome = "Não informado"
-  if (nfe?.emitente?.nome && nfe.emitente.nome !== "EMITENTE NÃO IDENTIFICADO") {
-    emitNome = nfe.emitente.nome
-  } else if (parsed?.emitNome) {
-    emitNome = parsed.emitNome
-  }
+  const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || rawXml || rawSnippet
 
-  const emitCNPJ = nfe?.emitente?.cnpj || parsed?.emitCNPJ || ""
-
-  const rawDestNome =
-    nfe?.destinatario?.nome && nfe.destinatario.nome !== "DESTINATÁRIO NÃO IDENTIFICADO"
-      ? nfe.destinatario.nome
-      : parsed?.destNome && parsed.destNome !== "DESTINATÁRIO NÃO IDENTIFICADO"
-      ? parsed.destNome
-      : ""
-
-  const rawDestCnpj = nfe?.destinatario?.cpfCnpj || parsed?.destCNPJ || ""
-  const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || rawXml || f.rawSnippet || ""
-
-  let destNome = sanitizeDestinatarioNome(
-    rawDestNome,
-    rawDestCnpj,
-    `${infCpl} ${rawXml} ${f.rawSnippet || ""}`,
-    emitNome,
-    emitCNPJ
-  )
-
-  // Se o destinatário não foi informado separadamente ou é a própria usina/remetente (ex: transferência/filial)
-  if ((!destNome || destNome === "Não informado" || destNome === "DESTINATÁRIO NÃO IDENTIFICADO") && emitNome && emitNome !== "Não informado") {
-    destNome = emitNome.toUpperCase()
-  }
-
-  let destCNPJ = rawDestCnpj ? formatCNPJ(rawDestCnpj) : ""
-  // Se o CNPJ capturado pertence a uma transportadora, NÃO é o CNPJ do destinatário!
-  if (isCarrierCnpj(rawDestCnpj)) {
-    if (emitCNPJ) {
-      destCNPJ = formatCNPJ(emitCNPJ)
-    } else {
-      destCNPJ = ""
-    }
-  }
-
-  if (!destCNPJ && emitCNPJ && (destNome === emitNome.toUpperCase() || destNome === emitNome)) {
-    destCNPJ = formatCNPJ(emitCNPJ)
-  }
-
-  // Limpeza de segurança extra contra cabeçalhos de tabela do DANFE / volumes
-  if (
-    /QUANTIDADE.*(?:ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO)|PESO\s+BRUTO\s+PESO\s+L[ÍI]QUIDO|PESO\s+BRUTO\s+PESO\s+LIQUIDO/i.test(
-      destNome
-    ) ||
-    /^(?:QUANTIDADE|ESP[EÉ]CIE|MARCA|N[UÚ]MERO|PESO\s+BRUTO|PESO\s+L[ÍI]QUIDO|PESO\s+LIQUIDO|VOLUMES\s+TRANSPORTADOS|FRETE\s+POR\s+CONTA|DADOS\s+DO\s+TRANSPORTADOR)\b/i.test(
-      destNome
-    )
-  ) {
-    destNome = emitNome && emitNome !== "Não informado" ? emitNome.toUpperCase() : "Não informado"
-  }
-  if (isCarrierCnpj(destCNPJ)) {
-    destCNPJ = emitCNPJ ? formatCNPJ(emitCNPJ) : ""
-  }
+  // Destinatário resolvido pela mesma função usada pela detecção de desmembres
+  const recipient = resolveNoteRecipient(f, nfe)
+  const emitNome = recipient.emitNome
+  const emitCNPJ = recipient.emitCNPJ
+  let destNome = recipient.destNome
+  const destCNPJ = recipient.destCNPJ
 
   // Verificação oficial de CNPJ Chave de Acesso x Destinatário
   const vCNPJ =
@@ -195,107 +153,36 @@ export function getNoteDetails(
   const confrontoChaveXDest = vCNPJ?.confrontoChaveXDest || "NÃO INFORMADO"
   const isDivergenteCNPJ = confrontoChaveXDest === "DIVERGENTES"
   const isConformeCNPJ = confrontoChaveXDest === "IGUAIS"
+  const cfop = extractCfopFromNote(f)
+  const produtoNcm = extractNcmFromNote(f)
+  const produtoClassificadoPorNcm = extractMercadoria(f)
 
-  let produto = "Outros"
+  let produto = "OUTRO"
   if (nfe?.tipoProduto && nfe.tipoProduto !== "OUTRO") {
     produto = nfe.tipoProduto
-  } else if (parsed?.prodNome) {
-    produto = parsed.prodNome
+  } else if (produtoClassificadoPorNcm !== "N/I") {
+    produto = produtoClassificadoPorNcm
   }
 
-  let terminal = nfe?.terminalEntrega || parsed?.terminalEntrega || "Não Informado"
-  let transbordo = nfe?.transbordo || parsed?.transbordo || "Não Informado"
+  const explicitInfCpl = nfe?.informacoesComplementares || parsed?.infCpl || ""
+  const explicitTerminal = getExplicitGuarujaTerminalCode(explicitInfCpl)
+  let terminal = explicitTerminal || nfe?.terminalEntrega || parsed?.terminalEntrega || "Não Informado"
+  const registeredTransbordo = resolveTransbordoForDigitacaoNote({
+    nfeData: nfe,
+    parsedData: parsed,
+    infCpl,
+    rawSnippet,
+    xmlContent: rawXml,
+  })
+  const transbordo = registeredTransbordo?.nome || "Não Informado"
+  const transbordoCnpj = registeredTransbordo?.cnpj || ""
   let retirada = parsed?.retirada || ""
 
-  const fullDocText = `${infCpl} ${rawXml} ${f.rawSnippet || ""}`
-  if (isUltrafertil(fullDocText) || isUltrafertil(terminal)) {
-    terminal = "ULTRAFERTIL"
-  } else {
-    const explicitTerminalCode = getExplicitGuarujaTerminalCode(fullDocText)
-    if (explicitTerminalCode === 'TEAG') {
-      terminal = "TEAG - TERMINAL DE ACUCAR DO GUARUJA"
-    } else if (explicitTerminalCode === 'TEG') {
-      terminal = "TEG - TERMINAL DE EXPORTAÇÃO DO GUARUJÁ"
-    }
-  }
-
-  // Se o terminal foi indevidamente extraído como UBERABA / TIUB, corrigir para transbordo
-  if (/UBERABA|TIUB/i.test(terminal)) {
-    if (transbordo === "Não Informado" || !transbordo) {
-      transbordo = "UBERABA"
-    }
-    terminal = "Não Informado"
-  } else if (/ATT\s*ARMAZENAGEM|FERNAND[OÓ]POLIS/i.test(terminal)) {
-    if (transbordo === "Não Informado" || !transbordo) {
-      transbordo = "FERNANDOPOLIS"
-    }
-    terminal = "Não Informado"
-  }
-
-  // Transbordo NUNCA pode ser terminal portuário (TEAG, TEG, TES, CLI, ULTRAFERTIL, Santos, Guarujá)
-  const isPortTerminalName = (val: string): boolean => {
-    const u = (val || "").toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    return /\bTEAG\b|\bTEG\b|\bTES\b|\bTGG\b|\bCLI\b|\bTIPLAM\b|\bDP WORLD\b|\bECOPORTO\b|\bBTP\b|\bTERMINAL 124\b|\bT-124\b|\bT124\b|\bULTRAFERTIL\b|\bULTRAF[EÉ]RTIL\b|TERMINAL.*EXPORTA[CÇ]|GUARUJ[AÁ]|SANTOS/i.test(u)
-  }
-
-  if (isPortTerminalName(transbordo)) {
-    if (terminal === "Não Informado" || !terminal) {
-      terminal = transbordo
-    }
-    transbordo = "Não Informado"
-  }
-
-  // Se o terminal foi rotulado como TEG mas a nota tem dados explícitos de TEAG
-  if (terminal.includes('TEG') && !terminal.includes('TEAG') && !isUltrafertil(fullDocText)) {
-    if (/04\.?721\.?589\/?0001-?78|BENTO\s*PEDRO|335\.?127\.?598\.?119|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR/i.test(infCpl)) {
-      terminal = "TEAG - TERMINAL DE ACUCAR DO GUARUJA"
-    }
-  }
-
-  if (transbordo === "Não Informado" || !transbordo || isPortTerminalName(transbordo)) {
-    const fullContext = `${infCpl} ${rawXml} ${f.rawSnippet || ""} ${nfe?.emitente?.cidade || ""} ${nfe?.emitente?.nome || ""} ${parsed?.emitNome || ""}`.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    const catalogTransMatch = matchTransbordoFromText(fullContext)
-    if (catalogTransMatch) transbordo = catalogTransMatch
-    else if (/PRADOPOLIS|PRADÓPOLIS|SAO MARTINHO|SÃO MARTINHO/i.test(fullContext)) transbordo = "PRADOPOLIS"
-    else if (/PEDERNEIRAS/i.test(fullContext)) transbordo = "PEDERNEIRAS (RUMO)"
-    else if (/FERNANDOPOLIS|FERNANDÓPOLIS|ATT\s*ARMAZENAGEM|72\.?451\.?917\/?0016-?08/i.test(fullContext)) transbordo = "FERNANDOPOLIS"
-    else if (/ITURAMA/i.test(fullContext)) transbordo = "ITURAMA"
-    else if (/ALTO\s*TAQUARI|NOVA\s*AGRI/i.test(fullContext)) transbordo = "ALTO TAQUARI"
-    else if (/RONDONOPOLIS|RONDONÓPOLIS/i.test(fullContext)) transbordo = "RONDONOPOLIS (RUMO)"
-    else if (/RIO\s*VERDE/i.test(fullContext)) transbordo = "RIO VERDE"
-    else if (/ARAGUARI/i.test(fullContext)) transbordo = "ARAGUARI (VLI)"
-    else if (/UBERABA|TIUB/i.test(fullContext)) transbordo = "UBERABA"
-    else if (/GUARA|GUARÁ/i.test(fullContext)) transbordo = "GUARA"
-    else if (/UBERLANDIA|UBERLÂNDIA/i.test(fullContext)) transbordo = "UBERLANDIA"
-    else if (/SAO\s*SIMAO|SÃO\s*SIMÃO/i.test(fullContext)) transbordo = "SAO SIMAO"
-    else if (/CHAPADAO\s*DO\s*SUL|CHAPADÃO\s*DO\s*SUL/i.test(fullContext)) transbordo = "CHAPADAO DO SUL"
-    else if (/INOCENCIA|INOCÊNCIA/i.test(fullContext)) transbordo = "INOCENCIA"
-    else if (/ITIQUIRA/i.test(fullContext)) transbordo = "ITIQUIRA"
-    else if (/ALTO\s*ARAGUAIA/i.test(fullContext)) transbordo = "ALTO ARAGUAIA"
-    else if (/DOM\s*AQUINO/i.test(fullContext)) transbordo = "DOM AQUINO"
-    else if (/RIO\s*PRETO/i.test(fullContext)) transbordo = "RIO PRETO"
-    else if (/COMPANHIA\s*AUXILIAR|CIA\s*AUXILIAR/i.test(fullContext)) transbordo = "COMPANHIA AUXILIAR DE ARMAZENS GERAIS"
-  }
-
+  const fullDocText = explicitInfCpl
   if (terminal === "Não Informado" || !terminal) {
-    if (isUltrafertil(fullDocText)) {
-      terminal = "ULTRAFERTIL"
-    } else if (
-      /\bTEAG\b|TERM.*EXPORTACAO.*ACUCAR|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR|04\.?721\.?589\/?0001-?78|335\.?127\.?598\.?119|BENTO\s*PEDRO/i.test(infCpl)
-    ) {
-      terminal = "TEAG - TERMINAL DE ACUCAR DO GUARUJA"
-    } else if (/TES\b|TERMINAL.*EXPORTADOR.*SANTOS|TES\s*TERMINAL|18\.?845\.?076\/?0001-?83/i.test(infCpl)) {
-      terminal = "TES - TERMINAL EXPORTADOR DE SANTOS"
-    } else if (/TEG\b|TERMINAL.*EXPORTADORES.*GRANDE/i.test(infCpl)) {
-      terminal = "TEG - TERMINAL DE EXPORTAÇÃO DO GUARUJÁ"
-    } else if (/CLI|TERMARES/i.test(infCpl)) {
-      terminal = "CLI - CORREDOR LOGÍSTICA INTEGRADA"
-    } else if (/T-124|T124/i.test(infCpl)) {
-      terminal = "TERMINAL 124"
-    } else if (/RUMO/i.test(infCpl)) {
-      terminal = "TERMINAL RUMO"
-    } else if (/VLI/i.test(infCpl)) {
-      terminal = "TERMINAL VLI"
+    const mechTerminal = extractTerminalFromDeliveryRule(fullDocText)
+    if (mechTerminal) {
+      terminal = mechTerminal
     }
   }
 
@@ -309,16 +196,7 @@ export function getNoteDetails(
   const aiCamposAjustados: string[] = []
 
   if (override) {
-    if (override.terminal && override.terminal !== terminal) {
-      terminal = override.terminal
-      isAIAjustado = true
-      aiCamposAjustados.push("Terminal")
-    }
-    if (override.transbordo && override.transbordo !== transbordo) {
-      transbordo = override.transbordo
-      isAIAjustado = true
-      aiCamposAjustados.push("Transbordo")
-    }
+    // A busca por terminal é 100% mecânica: a IA NÃO sobrescreve o terminal
     if (override.destNome && override.destNome !== destNome) {
       destNome = sanitizeDestinatarioNome(override.destNome, destCNPJ)
       isAIAjustado = true
@@ -365,29 +243,44 @@ export function getNoteDetails(
 
   // Extração inteligente de vagões do documento (DCL, DANFE, XML, Placa ou Informações Complementares)
   let vagoes = extractVagoesFromDocument({
-    text: `${f.fileName || ""} ${f.rawSnippet || ""}`,
+    text: `${f.fileName || ""} ${rawSnippet}`,
     xmlContent: f.xmlContent || f.xmlGerado,
     placa: placa,
-    rawSnippet: f.rawSnippet,
+    rawSnippet,
     infCpl: infCpl,
   })
 
-  // Se não houver placa/código de vagão no documento, considerar a pasta inputada
+  // Inclui também o identificador da pasta, mesmo quando o documento contém vagões.
   const folderName = extractFolderName(f)
-  if (vagoes.length === 0 && folderName) {
-    const vagoesFromFolder = extractVagoesFromDocument({ text: folderName })
-    if (vagoesFromFolder.length > 0) {
-      vagoes = vagoesFromFolder
-    } else {
-      vagoes = [
-        {
-          identificador: folderName,
-          serie: "PASTA",
-          numero: folderName,
-          origemDoc: "PASTA_INPUT",
-        },
-      ]
+  const vagoesFromFolder = folderName
+    ? extractVagoesFromDocument({ text: folderName })
+      .map((vagao) => ({ ...vagao, origemDoc: "PASTA_INPUT" }))
+    : []
+  const vagoesByNumeral = new Map<string, ExtractedVagao>()
+
+  for (const vagao of [...vagoesFromFolder, ...vagoes]) {
+    const identifier = vagao.numero || vagao.identificador
+    const key = getVagaoNumeralKey(identifier) || identifier.trim().toUpperCase()
+    if (!key) continue
+
+    const existing = vagoesByNumeral.get(key)
+    if (!existing) {
+      vagoesByNumeral.set(key, vagao)
+    } else if (vagao.serie && (!existing.serie || existing.serie.length < vagao.serie.length)) {
+      existing.serie = vagao.serie
+      existing.numero = vagao.numero || existing.numero
+      existing.identificador = `${vagao.serie}-${existing.numero}`
     }
+  }
+
+  vagoes = [...vagoesByNumeral.values()]
+  if (vagoes.length === 0 && folderName) {
+    vagoes = [{
+      identificador: folderName,
+      serie: "PASTA",
+      numero: folderName,
+      origemDoc: "PASTA_INPUT",
+    }]
   }
   const primaryVagao = vagoes.length > 0 ? vagoes[0].identificador : ""
   const allVagoesStr = vagoes.map((v) => v.identificador).join(", ")
@@ -397,6 +290,7 @@ export function getNoteDetails(
     transbordo === "Não Informado" ||
     destNome === "Não informado" ||
     destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+    isDestinatarioSemCadastroLabel(destNome) ||
     destNome.startsWith("DESTINATÁRIO (")
 
   return {
@@ -411,8 +305,10 @@ export function getNoteDetails(
     destNome,
     destCNPJ,
     produto,
+    produtoNcm,
     terminal,
     transbordo,
+    transbordoCnpj,
     retirada,
     valorNum,
     valorFormatted,
@@ -432,10 +328,11 @@ export function getNoteDetails(
     confrontoChaveXDest,
     isDivergenteCNPJ,
     isConformeCNPJ,
+    cfop,
   }
 }
 
-export function Dashboard({ files }: DashboardProps) {
+export function Dashboard({ files, compositionName }: DashboardProps) {
   const [selectedGroup, setSelectedGroup] = useState<{
     category: string
     fullName: string
@@ -460,6 +357,7 @@ export function Dashboard({ files }: DashboardProps) {
   // Estado dos ajustes aplicados pela IA aos dados logísticos
   const [logisticsOverrides, setLogisticsOverrides] = useState<Record<string, NoteLogisticsOverride>>({})
   const [isAuditingLogistics, setIsAuditingLogistics] = useState(false)
+  const [isExportingTransbordo, setIsExportingTransbordo] = useState(false)
   const [aiAuditNotification, setAiAuditNotification] = useState<{
     type: "success" | "info" | "warning"
     message: string
@@ -548,6 +446,10 @@ export function Dashboard({ files }: DashboardProps) {
       >
     >()
     const allUniqueVagoesGlobal = new Set<string>()
+    const vagoesEmSequenciaMap = new Map<
+      string,
+      { identificador: string; pasta: string; transbordo: string; files: DashboardFileItem[] }
+    >()
     const allFilesWithWagons: DashboardFileItem[] = []
     let hasFolderDerivedWagons = false
     let hasDocExtractedWagons = false
@@ -565,6 +467,7 @@ export function Dashboard({ files }: DashboardProps) {
       if (
         details.destNome === "Não informado" ||
         details.destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+        isDestinatarioSemCadastroLabel(details.destNome) ||
         details.destNome.startsWith("DESTINATÁRIO (")
       ) {
         missingDestinatarioCount++
@@ -597,6 +500,25 @@ export function Dashboard({ files }: DashboardProps) {
           processedVagKeysInNote.add(numKey)
 
           allUniqueVagoesGlobal.add(numKey)
+
+          const folderName = extractFolderName(f) || f.fileName || 'Pasta não identificada'
+          const sequenceKey = `${folderName.toLocaleUpperCase()}::${numKey}`
+          if (!vagoesEmSequenciaMap.has(sequenceKey)) {
+            vagoesEmSequenciaMap.set(sequenceKey, {
+              identificador: vag.identificador,
+              pasta: folderName,
+              transbordo: transKey,
+              files: [],
+            })
+          }
+          const sequencedWagon = vagoesEmSequenciaMap.get(sequenceKey)!
+          if (
+            (sequencedWagon.transbordo === 'Não Informado' || !sequencedWagon.transbordo) &&
+            transKey !== 'Não Informado'
+          ) {
+            sequencedWagon.transbordo = transKey
+          }
+          if (!sequencedWagon.files.includes(f)) sequencedWagon.files.push(f)
 
           if (!vagoesMapForTransbordo.has(numKey)) {
             vagoesMapForTransbordo.set(numKey, {
@@ -701,6 +623,7 @@ export function Dashboard({ files }: DashboardProps) {
           destNome === "Não Informado" ||
           destNome === "Não informado" ||
           destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+          isDestinatarioSemCadastroLabel(destNome) ||
           destNome.startsWith("DESTINATÁRIO (")
 
         let displayName = destNome
@@ -744,7 +667,8 @@ export function Dashboard({ files }: DashboardProps) {
 
     const toChartData = (
       counts: Record<string, number>,
-      filesMap: Record<string, DashboardFileItem[]>
+      filesMap: Record<string, DashboardFileItem[]>,
+      limit = 10
     ) =>
       Object.entries(counts)
         .map(([name, value]) => ({
@@ -756,12 +680,17 @@ export function Dashboard({ files }: DashboardProps) {
             name === "Não Informado" ||
             name === "Não informado" ||
             name === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+            isDestinatarioSemCadastroLabel(name) ||
             name.startsWith("DESTINATÁRIO ("),
         }))
         .sort((a, b) => b.value - a.value)
-        .slice(0, 10)
+        .slice(0, limit)
 
     const totalAdjustedByAI = Object.keys(logisticsOverrides).length
+
+    const vagoesEmSequencia = Array.from(vagoesEmSequenciaMap.values())
+      .sort((a, b) => compareFolderSequence(a.pasta, b.pasta))
+      .map((vagao, index) => ({ ordem: index + 1, ...vagao }))
 
     // Construção dos dados do gráfico e tabela de Vagões por Transbordo
     const vagoesPorTransbordo = Array.from(transbordoVagoesMap.entries())
@@ -839,9 +768,11 @@ export function Dashboard({ files }: DashboardProps) {
       destinatarios: destinatariosChartData,
       totalDestinatariosUnicos: Object.keys(destinatarioGroupCounts).length,
       terminais: toChartData(terminalCount, terminalFiles),
+      allTerminais: toChartData(terminalCount, terminalFiles, Object.keys(terminalCount).length),
       produtos: toChartData(produtoCount, produtoFiles),
       transbordos: toChartData(transbordoCount, transbordoFiles),
       vagoesPorTransbordo,
+      vagoesEmSequencia,
       totalVagoesUnicos: allUniqueVagoesGlobal.size,
       isDerivedFromFolders: hasFolderDerivedWagons && !hasDocExtractedWagons,
       hasFolderDerivedWagons,
@@ -906,7 +837,6 @@ export function Dashboard({ files }: DashboardProps) {
         if (res.camposAjustados && res.camposAjustados.length > 0) {
           adjustedCount++
           newOverrides[res.id] = {
-            terminal: res.terminalCorrigido,
             transbordo: res.transbordoCorrigido,
             destNome: res.destinatarioCorrigido,
             retirada: res.retiradaCorrigida,
@@ -1002,8 +932,33 @@ export function Dashboard({ files }: DashboardProps) {
   const handleExportGroupExcel = () => {
     if (!selectedGroup) return
 
+    const groupDestNome =
+      selectedGroup.category === "Destinatário"
+        ? selectedGroup.fullName.replace(/\s*\(CNPJ:.*\)/i, "").trim()
+        : ""
+    const groupDestCnpj =
+      selectedGroup.category === "Destinatário"
+        ? selectedGroup.fullName.match(/CNPJ:\s*([\d.\/-]+)/i)?.[1]?.trim() || ""
+        : ""
+
     const dataToExport = filteredGroupFiles.map((f, idx) => {
       const d = getNoteDetails(f, logisticsOverrides)
+
+      let finalDestNome = d.destNome
+      if (!finalDestNome || finalDestNome === "Não informado" || finalDestNome === "DESTINATÁRIO NÃO IDENTIFICADO") {
+        if (groupDestNome) {
+          finalDestNome = groupDestNome
+        } else if (d.destCNPJ) {
+          const cad = resolveDestinatarioCadastro(undefined, d.destCNPJ)
+          if (cad?.nome) finalDestNome = cad.nome
+        }
+      }
+      if ((!finalDestNome || finalDestNome === "Não informado" || finalDestNome === "DESTINATÁRIO NÃO IDENTIFICADO") && d.emitNome && d.emitNome !== "Não informado") {
+        finalDestNome = d.emitNome.toUpperCase()
+      }
+
+      const finalDestCnpj = d.destCNPJ || groupDestCnpj || ""
+
       return {
         Item: idx + 1,
         "Número da Nota": d.numero,
@@ -1012,14 +967,17 @@ export function Dashboard({ files }: DashboardProps) {
         "Data de Emissão": d.dataEmissao,
         Emitente: d.emitNome,
         "CNPJ Emitente": d.emitCNPJ,
-        Destinatário: d.destNome,
-        "CNPJ Destinatário": d.destCNPJ,
-        "Nomenclatura": selectedGroup.nomenclatureName || "-",
+        Destinatário: finalDestNome && finalDestNome !== "Não informado" ? finalDestNome : (d.destNome || "-"),
+        "CNPJ Destinatário": finalDestCnpj || "-",
+        "Nomenclatura": getDestinatarioNomenclatureByCnpj(finalDestCnpj) || selectedGroup.nomenclatureName || "-",
         "Nomenclatura Remetente": getRemetenteNomenclatureByCnpj(d.emitCNPJ) || "-",
-        "Contrato": selectedGroup.contractName || "-",
+        "Contrato": getDestinatarioContractByCnpj(finalDestCnpj) || selectedGroup.contractName || "-",
         Produto: d.produto,
+        "NCM/SH": d.produtoNcm || "-",
         "Terminal de Entrega": d.terminal,
         Transbordo: d.transbordo,
+        "CNPJ Transbordo": d.transbordoCnpj || "-",
+        Fornecedor: d.transbordoCnpj || "-",
         "Vagão (Ferrovia)": d.allVagoesStr || d.placa || "-",
         "Local de Retirada": d.retirada || "-",
         "Ajustado pela IA": d.isAIAjustado ? `SIM (${d.aiCamposAjustados.join(", ")})` : "NÃO",
@@ -1043,6 +1001,149 @@ export function Dashboard({ files }: DashboardProps) {
       wb,
       `notas_${selectedGroup.category.toLowerCase()}_${cleanName}.xlsx`
     )
+  }
+
+  const handleExportAllNotesByTerminal = () => {
+    const terminalGroups = stats.allTerminais.filter((terminal) => terminal.relatedFiles.length > 0)
+    if (terminalGroups.length === 0) return
+
+    const headers = [
+      "DATA CHEGADA",
+      "PLACA/PREFIXO",
+      "DATA DA EMISSÃO",
+      "Nº DA CHAVE DE ACESSO FORNECEDOR",
+      "CNPJ FORNECEDOR (FORMULA)",
+      "Numero DANFE (FORMULA)",
+      "Série DANFE (FORMULA)",
+      "TERMINAL DE ENTREGA",
+    ]
+    const workbook = XLSX.utils.book_new()
+    const usedSheetNames = new Set<string>()
+
+    terminalGroups.forEach((terminal) => {
+      const rows: unknown[][] = []
+      const seenInvoiceKeys = new Set<string>()
+      const seenFiles = new Set<DashboardFileItem>()
+      terminal.relatedFiles.forEach((file) => {
+        const note = getNoteDetails(file, logisticsOverrides)
+        const accessKey = note.chave.replace(/\D/g, "")
+        const hasValidKey = /^\d{44}$/.test(accessKey)
+        const invoiceNumber = note.numero.trim()
+        const issuerCnpj = note.emitCNPJ.replace(/\D/g, "")
+        const invoiceIdentity = hasValidKey
+          ? `key:${accessKey}`
+          : invoiceNumber && invoiceNumber !== "S/N" && issuerCnpj
+            ? `invoice:${issuerCnpj}:${note.serie}:${invoiceNumber}`
+            : null
+
+        if (
+          (invoiceIdentity && seenInvoiceKeys.has(invoiceIdentity)) ||
+          (!invoiceIdentity && seenFiles.has(file))
+        ) {
+          return
+        }
+        if (invoiceIdentity) seenInvoiceKeys.add(invoiceIdentity)
+        seenFiles.add(file)
+
+        const rowIndex = rows.length + 3
+        rows.push([
+          "",
+          compositionName?.trim() || "",
+          note.dataEmissao || "",
+          hasValidKey ? accessKey : "",
+          hasValidKey ? { f: `MID(D${rowIndex}, 7, 14)` } : "",
+          hasValidKey ? { f: `MID(D${rowIndex}, 26, 9)` } : "",
+          hasValidKey ? { f: `MID(D${rowIndex}, 23, 3)` } : "",
+          terminal.fullName,
+        ])
+      })
+
+      if (rows.length === 0) return
+
+      const worksheet = XLSX.utils.aoa_to_sheet([[terminal.fullName], headers, ...rows])
+      worksheet["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }]
+      worksheet["!cols"] = [
+        { wch: 18 },
+        { wch: 18 },
+        { wch: 18 },
+        { wch: 48 },
+        { wch: 28 },
+        { wch: 24 },
+        { wch: 24 },
+      ]
+
+      const baseName = terminal.fullName
+        .replace(/[\\/?*[\]:]/g, "_")
+        .trim()
+        .slice(0, 31) || "Terminal"
+      let sheetName = baseName
+      let suffix = 2
+      while (usedSheetNames.has(sheetName.toLowerCase())) {
+        const suffixText = ` (${suffix++})`
+        sheetName = `${baseName.slice(0, 31 - suffixText.length)}${suffixText}`
+      }
+      usedSheetNames.add(sheetName.toLowerCase())
+      XLSX.utils.book_append_sheet(workbook, worksheet, sheetName)
+    })
+
+    XLSX.writeFile(workbook, "notas_por_terminal.xlsx")
+  }
+
+  const handleExportTransbordoByPlaca = async () => {
+    if (isExportingTransbordo || stats.allFiles.length === 0) return
+
+    setIsExportingTransbordo(true)
+    try {
+      const rows: TransbordoPlacaExportRow[] = []
+      const seenNotesByPlate = new Set<string>()
+
+      stats.allFiles.forEach((file) => {
+        const note = getNoteDetails(file, logisticsOverrides)
+        const placa = (extractFolderName(file) || note.primaryVagao || note.placa || note.allVagoesStr || "").trim()
+
+        const accessKey = note.chave.replace(/\D/g, "")
+        const hasValidKey = /^\d{44}$/.test(accessKey)
+        const numero = note.numero.trim()
+        const issuerCnpj = note.emitCNPJ.replace(/\D/g, "")
+        const noteIdentity = hasValidKey
+          ? `key:${accessKey}`
+          : numero && numero !== "S/N" && issuerCnpj
+            ? `invoice:${issuerCnpj}:${note.serie}:${numero}`
+            : `file:${file.fileName || rows.length}`
+        const rowKey = `${(placa || "SEM PLACA").toUpperCase()}::${noteIdentity}`
+        if (seenNotesByPlate.has(rowKey)) return
+        seenNotesByPlate.add(rowKey)
+
+        let destNome = note.destNome
+        const destCnpj = note.destCNPJ || ""
+        const destMissing =
+          !destNome ||
+          destNome === "Não informado" ||
+          destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+          isDestinatarioSemCadastroLabel(destNome) ||
+          destNome.startsWith("DESTINATÁRIO (")
+        if (destMissing && destCnpj) {
+          const cadastro = resolveDestinatarioCadastro(undefined, destCnpj)
+          if (cadastro?.nome) destNome = cadastro.nome
+        }
+
+        rows.push({
+          placa,
+          nota: note.numero,
+          chave: hasValidKey ? accessKey : note.chave || "",
+          transbordoNome: note.transbordo || "Não Informado",
+          transbordoCnpj: note.transbordoCnpj || "-",
+          destCnpj: destCnpj || "-",
+          destNome: destNome && destNome !== "Não informado" ? destNome : "-",
+        })
+      })
+
+      await exportNotasTransbordoPorPlaca(rows)
+    } catch (err) {
+      console.error("Erro ao exportar notas por transbordo/placa:", err)
+    } finally {
+      setIsExportingTransbordo(false)
+    }
   }
 
   if (files.filter((f) => f.nfeData !== null || (f.parsedData && f.parsedData !== null)).length === 0) {
@@ -1092,7 +1193,7 @@ export function Dashboard({ files }: DashboardProps) {
       </div>
 
       {dashboardView === "chave-destinatario" ? (
-        <ChaveDestinatarioDashboard files={files} />
+        <ChaveDestinatarioDashboard files={files} compositionName={compositionName} />
       ) : (
         <>
           {/* Banner de Auditoria e Ajuste com IA para Dados Não Informados */}
@@ -1198,43 +1299,6 @@ export function Dashboard({ files }: DashboardProps) {
         </div>
       )}
 
-      {/* Banner de transmissão em tempo real para o Monitor Realtime */}
-      <div className="p-3 bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-950 dark:text-emerald-200">
-        <div className="flex items-center gap-2">
-          <Radio className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 animate-pulse" />
-          <span>
-            <strong>Espelho em Tempo Real Ativo:</strong> Este dashboard está sendo transmitido instantaneamente para a aba <strong>"Espelho da Conferência"</strong> no <strong>Monitor Realtime</strong> {lastMirrorSyncTime && `(última transmissão às ${lastMirrorSyncTime})`}.
-          </span>
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            if (files && files.length > 0) {
-              const snap = buildConferenceDashboardSnapshot(files, undefined, logisticsOverrides, undefined)
-              publishConferenceDashboard(snap, true)
-              setLastMirrorSyncTime(snap.timeFormatted)
-            }
-          }}
-          className="h-7 text-[11px] bg-white dark:bg-emerald-900 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 font-semibold cursor-pointer shrink-0"
-        >
-          Sincronizar Espelho Agora
-        </Button>
-      </div>
-
-      {/* Banner explicativo de interação */}
-      <div className="p-3.5 bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/80 rounded-xl flex items-center justify-between gap-3 text-xs text-indigo-900 dark:text-indigo-200">
-        <div className="flex items-center gap-2.5">
-          <MousePointerClick className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 animate-bounce" />
-          <span>
-            <strong>Dica Interativa:</strong> Clique em qualquer barra ou fatia dos gráficos abaixo para abrir a lista detalhada com todas as notas fiscais correspondentes e ver os ajustes aplicados pela IA.
-          </span>
-        </div>
-        <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-indigo-900 px-2.5 py-1 rounded-md shadow-xs border border-indigo-200 dark:border-indigo-700 shrink-0">
-          Interativo
-        </span>
-      </div>
 
       {/* Cards de resumo */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -1504,9 +1568,23 @@ export function Dashboard({ files }: DashboardProps) {
                   </span>
                 )}
               </span>
-              <span className="text-[11px] font-normal text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded">
-                Clique na barra
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-normal text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded">
+                  Clique na barra
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportAllNotesByTerminal}
+                  disabled={stats.terminais.length === 0}
+                  className="h-8 gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950"
+                  aria-label="Carta de Correção"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Carta de Correção
+                </Button>
+              </div>
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -1556,7 +1634,7 @@ export function Dashboard({ files }: DashboardProps) {
         {/* Gráfico de Transbordos */}
         <Card className="hover:border-amber-300 dark:hover:border-amber-800 transition-colors">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base flex items-center justify-between">
+            <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-2">
                 Notas por Transbordo
                 {stats.missingTransbordoCount > 0 && (
@@ -1565,9 +1643,32 @@ export function Dashboard({ files }: DashboardProps) {
                   </span>
                 )}
               </span>
-              <span className="text-[11px] font-normal text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 px-2 py-0.5 rounded">
-                Clique na barra
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-normal text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 px-2 py-0.5 rounded whitespace-nowrap">
+                  Clique na barra
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportTransbordoByPlaca}
+                  disabled={stats.allFiles.length === 0 || isExportingTransbordo}
+                  className="h-8 gap-1.5 whitespace-nowrap border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950"
+                  aria-label="Exportar planilha Excel com notas por transbordo e placa (pasta) do vagão"
+                >
+                  {isExportingTransbordo ? (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5 animate-spin" />
+                      Exportando...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      Exportar Excel
+                    </>
+                  )}
+                </Button>
+              </div>
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -1627,197 +1728,62 @@ export function Dashboard({ files }: DashboardProps) {
               </div>
               <div>
                 <CardTitle className="text-base font-bold flex items-center gap-2 text-zinc-900 dark:text-zinc-100 flex-wrap">
-                  <span>Quantidade de Vagões por Transbordo</span>
-                  {stats.totalVagoesUnicos > 0 && (
+                  <span>Vagões por Transbordo — Sequência das Pastas</span>
+                  {stats.vagoesEmSequencia.length > 0 && (
                     <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                      {stats.totalVagoesUnicos} {stats.isDerivedFromFolders ? "pasta(s) / vagão(ões)" : "vagão(ões) único(s)"}
+                      {stats.vagoesEmSequencia.length} pasta(s) / placa(s)
                     </span>
                   )}
                 </CardTitle>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                  {stats.isDerivedFromFolders
-                    ? "Contagem de vagões calculada com base na quantidade de pastas inputadas (sem placas identificadas nos documentos)"
-                    : "Distribuição e contagem de vagões ferroviários identificados em cada local de transbordo (DCL, DANFEs, XMLs ou pastas)"}
+                  A lista segue a ordem das pastas/PDFs; cada placa aparece uma vez com seu transbordo.
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-normal text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950 px-2.5 py-1 rounded-md border border-amber-200 dark:border-amber-800">
-                Clique nas barras ou vagões para filtrar
+                Sem agrupamento ou ordenação por transbordo
               </span>
             </div>
           </div>
         </CardHeader>
 
         <CardContent className="pt-4 space-y-5">
-          {stats.vagoesPorTransbordo.length === 0 ? (
+          {stats.vagoesEmSequencia.length === 0 ? (
             <div className="py-8 px-4 text-center rounded-xl bg-zinc-50/50 dark:bg-zinc-900/50 border border-dashed border-zinc-200 dark:border-zinc-800">
               <TrainTrack className="h-8 w-8 text-zinc-400 mx-auto mb-2 opacity-60" />
               <p className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                Nenhum vagão ferroviário identificado nas notas atuais.
+                Nenhum vagão ou placa identificado nas notas atuais.
               </p>
               <p className="text-[11px] text-zinc-400 dark:text-zinc-500 mt-1 max-w-lg mx-auto">
-                Quando carregar documentos com vagão (DCLs da Rumo, DANFEs com Série/Cód. Vagão ou XMLs CT-e/MDF-e/NF-e com identificador de vagão), os vagões serão agrupados e contabilizados por transbordo aqui automaticamente.
+                Ao carregar PDFs/XMLs ou pastas, as placas serão listadas na sequência de entrada junto ao transbordo relacionado.
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Gráfico de Barras de Vagões por Transbordo */}
-              <div className="lg:col-span-6 h-[280px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={stats.vagoesPorTransbordo}
-                    layout="vertical"
-                    onClick={(state: any) => {
-                      if (state && state.activePayload && state.activePayload.length > 0) {
-                        handleChartClick("Vagões no Transbordo", state.activePayload[0].payload)
-                      }
-                    }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis type="number" allowDecimals={false} />
-                    <YAxis
-                      dataKey="name"
-                      type="category"
-                      width={160}
-                      tick={{ fontSize: 11 }}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (active && payload && payload.length > 0) {
-                          const data = payload[0].payload
-                          return (
-                            <div className="bg-white dark:bg-zinc-900 p-3 rounded-xl shadow-xl border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5 z-50 max-w-xs">
-                              <div className="font-bold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
-                                <span
-                                  className="inline-block w-3 h-3 rounded-full shrink-0"
-                                  style={{ backgroundColor: data.color || "#f59e0b" }}
-                                />
-                                Transbordo: {data.fullName}
-                              </div>
-                              <div className="text-amber-600 dark:text-amber-400 font-bold text-sm">
-                                {data.totalVagoes} vagão(ões) único(s)
-                              </div>
-                              <div className="text-zinc-600 dark:text-zinc-400 text-[11px]">
-                                {data.totalNotas} nota(s) vinculada(s) • {data.pesoTotalFormatted}
-                              </div>
-                              {data.vagoesList && data.vagoesList.length > 0 && (
-                                <div className="pt-1 border-t border-zinc-100 dark:border-zinc-800">
-                                  <span className="text-[10px] text-zinc-400 uppercase font-semibold block mb-1">
-                                    Vagões Identificados:
-                                  </span>
-                                  <div className="flex flex-wrap gap-1">
-                                    {data.vagoesList.slice(0, 8).map((vag: string, idx: number) => (
-                                      <span
-                                        key={idx}
-                                        className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 dark:bg-amber-950 dark:text-amber-300 font-mono text-[10px] border border-amber-200 dark:border-amber-800"
-                                      >
-                                        {vag}
-                                      </span>
-                                    ))}
-                                    {data.vagoesList.length > 8 && (
-                                      <span className="text-[10px] text-zinc-500 font-medium">
-                                        +{data.vagoesList.length - 8} mais
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          )
-                        }
-                        return null
-                      }}
-                    />
-                    <Bar
-                      dataKey="value"
-                      className="cursor-pointer hover:opacity-80 transition-opacity"
-                      onClick={(entry) => handleChartClick("Vagões no Transbordo", entry)}
-                    >
-                      {stats.vagoesPorTransbordo.map((entry, index) => (
-                        <Cell
-                          key={`vag-trans-cell-${index}`}
-                          fill={entry.color || TRANSBORDO_VAGAO_COLORS[index % TRANSBORDO_VAGAO_COLORS.length]}
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-
-              {/* Lista Detalhada de Transbordos com seus Vagões */}
-              <div className="lg:col-span-6 space-y-3 max-h-[280px] overflow-y-auto pr-1">
-                {stats.vagoesPorTransbordo.map((item, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 shadow-xs space-y-2 hover:border-amber-300 dark:hover:border-amber-700 transition-all"
-                  >
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: item.color || "#f59e0b" }}
-                        />
-                        <span className="font-bold text-xs text-zinc-900 dark:text-zinc-100">
-                          {item.fullName}
-                        </span>
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300">
-                          {item.totalVagoes} vagão(ões)
-                        </span>
-                      </div>
-
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          handleChartClick("Vagões no Transbordo", {
-                            fullName: `${item.fullName} (${item.totalVagoes} vagões)`,
-                            relatedFiles: item.relatedFiles,
-                          })
-                        }
-                        className="h-6 px-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950 cursor-pointer"
-                      >
-                        Ver {item.totalNotas} Notas ({item.pesoTotalFormatted})
-                      </Button>
-                    </div>
-
-                    {/* Chips de vagões identificados */}
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {item.vagoesDetails.map((vagDetail, vIdx) => (
-                        <button
-                          key={vIdx}
-                          type="button"
-                          onClick={() => {
-                            setSelectedGroup({
-                              category: vagDetail.isFolder
-                                ? `Pasta ${vagDetail.vagao} em ${item.fullName}`
-                                : `Vagão ${vagDetail.vagao} em ${item.fullName}`,
-                              fullName: `${vagDetail.vagao} (${vagDetail.totalNotas} notas • ${vagDetail.pesoFormatted})`,
-                              files: vagDetail.files,
-                            })
-                            setModalSearch("")
-                            setExpandedIndex(null)
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 dark:bg-amber-950/70 border border-amber-200 dark:border-amber-800 text-[11px] font-mono text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900 transition-colors cursor-pointer"
-                          title={`${vagDetail.isFolder ? "Pasta" : "Vagão"} ${vagDetail.vagao}: ${vagDetail.totalNotas} nota(s) vinculada(s). Clique para ver notas.`}
-                        >
-                          {vagDetail.isFolder ? (
-                            <Folder className="h-3 w-3 text-amber-600 shrink-0" />
-                          ) : (
-                            <TrainFront className="h-3 w-3 text-amber-600 shrink-0" />
-                          )}
-                          <strong>{vagDetail.vagao}</strong>
-                          <span className="text-[10px] text-amber-700/70 dark:text-amber-300/70 font-sans">
-                            ({vagDetail.totalNotas} NF)
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+            <div className="max-h-[360px] overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-800">
+              <table className="min-w-full text-xs">
+                <thead className="sticky top-0 bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 uppercase text-[10px]">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Ordem</th>
+                    <th className="px-3 py-2 text-left">Pasta / Arquivo</th>
+                    <th className="px-3 py-2 text-left">Placa / Vagão</th>
+                    <th className="px-3 py-2 text-left">Transbordo</th>
+                    <th className="px-3 py-2 text-center">Notas</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  {stats.vagoesEmSequencia.map((item) => (
+                    <tr key={`${item.ordem}-${item.identificador}`} className="bg-white dark:bg-zinc-900">
+                      <td className="px-3 py-2 font-mono text-zinc-500">{item.ordem}</td>
+                      <td className="px-3 py-2 font-medium">{item.pasta}</td>
+                      <td className="px-3 py-2 font-mono font-bold">{item.identificador}</td>
+                      <td className="px-3 py-2">{item.transbordo || "Não Informado"}</td>
+                      <td className="px-3 py-2 text-center">{item.files.length}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </CardContent>
@@ -2002,7 +1968,7 @@ export function Dashboard({ files }: DashboardProps) {
                         </span>
                         <p
                           className={`font-medium truncate ${
-                            note.destNome === "Não informado" || note.destNome === "DESTINATÁRIO NÃO IDENTIFICADO"
+                            note.destNome === "Não informado" || note.destNome === "DESTINATÁRIO NÃO IDENTIFICADO" || isDestinatarioSemCadastroLabel(note.destNome)
                               ? "text-amber-600 dark:text-amber-400 font-bold"
                               : "text-zinc-800 dark:text-zinc-200"
                           }`}
@@ -2024,6 +1990,11 @@ export function Dashboard({ files }: DashboardProps) {
                           title={note.produto}
                         >
                           {note.produto}
+                          {note.produtoNcm && (
+                            <span className="ml-2 text-[10px] font-mono text-zinc-500">
+                              NCM {note.produtoNcm}
+                            </span>
+                          )}
                         </p>
                       </div>
 
@@ -2055,6 +2026,9 @@ export function Dashboard({ files }: DashboardProps) {
                             {note.transbordo}
                           </span>
                         </p>
+                        {note.transbordoCnpj && (
+                          <p className="text-[11px] text-zinc-500">CNPJ Transbordo: {note.transbordoCnpj}</p>
+                        )}
                       </div>
                     </div>
 

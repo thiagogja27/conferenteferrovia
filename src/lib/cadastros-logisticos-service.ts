@@ -10,7 +10,7 @@
  */
 
 import { getDatabaseInstance, getOperatorName } from '@/lib/firebase-realtime'
-import { ref, onValue, set, get, query, limitToLast } from 'firebase/database'
+import { ref, onValue, set, get } from 'firebase/database'
 
 export interface CadastroDestinatario {
   id: string
@@ -52,7 +52,6 @@ export interface CadastroTransbordo {
   operadora?: 'RUMO' | 'VLI' | 'OUTRA' | string
   aliases: string[]
   observacoes?: string
-  isSistema?: boolean
   ativo: boolean
   criadoEm: number
   criadoPor?: string
@@ -214,56 +213,71 @@ export const SISTEMA_DESTINATARIOS_PADRAO: CadastroDestinatario[] = [
   },
 
   {
-    id: 'sys-dest-ldc-0199-84',
+    id: 'sys-dest-ldc-0145-91',
     nome: 'LOUIS DREYFUS COMPANY BRASIL S A.',
-    cnpjPrincipal: '47.067.525/0199-84',
-    cnpjsAdicionais: [],
-    aliases: ['CARGILL AGRICOLA', 'CARGILL'],
+    cnpjPrincipal: '47.067.525/0145-91',
+    cnpjsAdicionais: ['47067525014591'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'PEDERNEIRAS', 'DREYFUS'],
     isSistema: true,
     ativo: true,
     criadoEm: 1700000000000,
   },
-
+  {
+    id: 'sys-dest-ldc-0132-77',
+    nome: 'LOUIS DREYFUS COMPANY BRASIL S A.',
+    cnpjPrincipal: '47.067.525/0132-77',
+    cnpjsAdicionais: ['47067525013277'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'CAMPO VERDE', 'DREYFUS'],
+    isSistema: true,
+    ativo: true,
+    criadoEm: 1700000000000,
+  },
+  {
+    id: 'sys-dest-ldc-0199-84',
+    nome: 'LOUIS DREYFUS COMPANY BRASIL S A.',
+    cnpjPrincipal: '47.067.525/0199-84',
+    cnpjsAdicionais: ['47067525019984'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'DREYFUS'],
+    isSistema: true,
+    ativo: true,
+    criadoEm: 1700000000000,
+  },
   {
     id: 'sys-dest-ldc-0168-88',
     nome: 'LOUIS DREYFUS COMPANY BRASIL S A.',
     cnpjPrincipal: '47.067.525/0168-88',
-    cnpjsAdicionais: ['0675250168'],
-    aliases: ['CARGILL AGRICOLA', 'CARGILL'],
+    cnpjsAdicionais: ['0675250168', '47067525016888'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'DREYFUS'],
     isSistema: true,
     ativo: true,
     criadoEm: 1700000000000,
   },
-
   {
     id: 'sys-dest-ldc-0112-23',
     nome: 'LOUIS DREYFUS COMPANY BRASIL S A.',
     cnpjPrincipal: '47.067.525/0112-23',
-    cnpjsAdicionais: ['0675250112'],
-    aliases: ['CARGILL AGRICOLA', 'CARGILL'],
+    cnpjsAdicionais: ['0675250112', '47067525011223'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'DREYFUS'],
     isSistema: true,
     ativo: true,
     criadoEm: 1700000000000,
   },
-
-
-   {
+  {
     id: 'sys-dest-ldc-0130-05',
     nome: 'LOUIS DREYFUS COMPANY BRASIL S A.',
     cnpjPrincipal: '47.067.525/0130-05',
-    cnpjsAdicionais: ['0675250130'],
-    aliases: ['CARGILL AGRICOLA', 'CARGILL'],
+    cnpjsAdicionais: ['0675250130', '47067525013005'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'DREYFUS'],
     isSistema: true,
     ativo: true,
     criadoEm: 1700000000000,
   },
-
   {
     id: 'sys-dest-ldc-0107-66',
     nome: 'LOUIS DREYFUS COMPANY BRASIL S A',
     cnpjPrincipal: '47.067.525/0107-66',
-    cnpjsAdicionais: ['0675250107'],
-    aliases: ['CARGILL AGRICOLA', 'CARGILL'],
+    cnpjsAdicionais: ['0675250107', '47067525010766'],
+    aliases: ['LOUIS DREYFUS', 'LOUIS DREUFUS', 'LDC', 'LDC BRASIL', 'DREYFUS'],
     isSistema: true,
     ativo: true,
     criadoEm: 1700000000000,
@@ -321,8 +335,10 @@ export const SISTEMA_DESTINATARIOS_PADRAO: CadastroDestinatario[] = [
   {
     id: 'sys-dest-coruripe-0010',
     nome: 'S/A USINA CORURIPE ACUCAR E ALCOOL',
+    nomenclatura: 'CORURIPE001',
     cnpjPrincipal: '12.229.415/0010-01',
-    aliases: [],
+    cnpjsAdicionais: ['12229415001001', '12229415'],
+    aliases: ['CORURIPE', 'USINA CORURIPE', 'CORURIPE 0010', 'CORURIPE001', 'USINA CORURIPE ACUCAR E ALCOOL'],
     isSistema: true,
     ativo: true,
     criadoEm: 1700000000000,
@@ -610,233 +626,6 @@ export const SISTEMA_DESTINATARIOS_PADRAO: CadastroDestinatario[] = [
 ]
 
 // -------------------------------------------------------------
-// CATÁLOGO PADRÃO DO SISTEMA (TRANSBORDOS CONHECIDOS)
-// -------------------------------------------------------------
-export const SISTEMA_TRANSBORDOS_PADRAO: CadastroTransbordo[] = [
-  {
-    id: 'sys-trans-fernandopolis',
-    nome: 'FERNANDOPOLIS',
-    cnpj: '72.451.917/0016-08',
-    cidade: 'Fernandópolis',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['FERNANDOPOLIS', 'FERNANDÓPOLIS', 'ATT ARMAZENAGEM', '72451917001608', 'FERNANDOPOLIS-SP'],
-    observacoes: 'Pátio/Armazém ATT Armazenagem com transbordo rodoferroviário Malha Paulista Rumo.',
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-pradopolis',
-    nome: 'PRADOPOLIS',
-    cnpj: '51.466.860/0001-56',
-    cidade: 'Pradópolis',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['PRADOPOLIS', 'PRADÓPOLIS', 'USINA SAO MARTINHO', 'SÃO MARTINHO', 'SAO MARTINHO', 'PRADOPOLIS-SP'],
-    observacoes: 'Terminal rodoferroviário da Usina São Martinho / Rumo.',
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-pederneiras',
-    nome: 'PEDERNEIRAS (RUMO)',
-    cidade: 'Pederneiras',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['PEDERNEIRAS', 'PEDERNEIRAS (RUMO)', 'TERMINAL PEDERNEIRAS'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-uberaba',
-    nome: 'UBERABA',
-    cidade: 'Uberaba',
-    uf: 'MG',
-    operadora: 'VLI',
-    aliases: ['UBERABA', 'TIUB', 'TERMINAL INTERMODAL DE UBERABA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-altotaquari',
-    nome: 'ALTO TAQUARI',
-    cidade: 'Alto Taquari',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['ALTO TAQUARI', 'NOVA AGRI', 'NOVA-AGRI', 'NOVAAGRI', 'NOVA AGRI - ALTO TAQUARI'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-rondonopolis',
-    nome: 'RONDONOPOLIS (RUMO)',
-    cidade: 'Rondonópolis',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['RONDONOPOLIS', 'RONDONÓPOLIS', 'RONDONOPOLIS (RUMO)', 'MALHA NORTE', 'COMPLEXO RONDONOPOLIS'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-rioverde',
-    nome: 'RIO VERDE',
-    cidade: 'Rio Verde',
-    uf: 'GO',
-    operadora: 'RUMO',
-    aliases: ['RIO VERDE', 'TERMINAL RIO VERDE', 'FNS RIO VERDE'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-araguari',
-    nome: 'ARAGUARI (VLI)',
-    cidade: 'Araguari',
-    uf: 'MG',
-    operadora: 'VLI',
-    aliases: ['ARAGUARI', 'ARAGUARI (VLI)', 'TERMINAL INTEGRADO ARAGUARI', 'TIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-iturama',
-    nome: 'ITURAMA',
-    cidade: 'Iturama',
-    uf: 'MG',
-    operadora: 'RUMO',
-    aliases: ['ITURAMA', 'TRANSBORDO ITURAMA', 'CORURIPE ITURAMA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-guara',
-    nome: 'GUARA',
-    cidade: 'Guará',
-    uf: 'SP',
-    operadora: 'VLI',
-    aliases: ['GUARA', 'GUARÁ', 'PATIO GUARA', 'PÁTIO GUARÁ'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-uberlandia',
-    nome: 'UBERLANDIA',
-    cidade: 'Uberlândia',
-    uf: 'MG',
-    operadora: 'VLI',
-    aliases: ['UBERLANDIA', 'UBERLÂNDIA', 'TRANSBORDO UBERLANDIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-saosimao',
-    nome: 'SAO SIMAO',
-    cidade: 'São Simão',
-    uf: 'GO',
-    operadora: 'RUMO',
-    aliases: ['SAO SIMAO', 'SÃO SIMÃO', 'FNS SAO SIMAO'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-chapadao',
-    nome: 'CHAPADAO DO SUL',
-    cidade: 'Chapadão do Sul',
-    uf: 'MS',
-    operadora: 'RUMO',
-    aliases: ['CHAPADAO DO SUL', 'CHAPADÃO DO SUL'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-inocencia',
-    nome: 'INOCENCIA',
-    cidade: 'Inocência',
-    uf: 'MS',
-    operadora: 'RUMO',
-    aliases: ['INOCENCIA', 'INOCÊNCIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-itiquira',
-    nome: 'ITIQUIRA',
-    cidade: 'Itiquira',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['ITIQUIRA', 'TERMINAL ITIQUIRA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-altoaraguaia',
-    nome: 'ALTO ARAGUAIA',
-    cidade: 'Alto Araguaia',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['ALTO ARAGUAIA', 'ARAGUAIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-santaadelia',
-    nome: 'SANTA ADELIA',
-    cidade: 'Santa Adélia',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['SANTA ADELIA', 'SANTA ADÉLIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-domaquino',
-    nome: 'DOM AQUINO',
-    cidade: 'Dom Aquino',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['DOM AQUINO'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-riopreto',
-    nome: 'RIO PRETO',
-    cidade: 'São José do Rio Preto',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['RIO PRETO', 'SAO JOSE DO RIO PRETO', 'SÃO JOSÉ DO RIO PRETO'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-armazensgerais',
-    nome: 'COMPANHIA AUXILIAR DE ARMAZENS GERAIS',
-    aliases: ['COMPANHIA AUXILIAR', 'CIA AUXILIAR', 'AUXILIAR ARMAZENS'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-]
-
-// -------------------------------------------------------------
 // FUNÇÕES AUXILIARES DE NORMALIZAÇÃO
 // -------------------------------------------------------------
 function cleanDigits(val?: string): string {
@@ -1085,32 +874,63 @@ export async function saveCustomDestinatario(
   return newEntry
 }
 
-export function deleteCustomDestinatario(id: string): boolean {
+export async function deleteCustomDestinatario(id: string): Promise<boolean> {
   const current = loadLocalCustomDestinatarios()
   const filtered = current.filter((c) => c.id !== id)
-  if (filtered.length !== current.length) {
-    saveLocalCustomDestinatarios(filtered)
-    deleteFromFirebase('destinatarios', id)
-    return true
-  }
-  return false
+  if (filtered.length === current.length) return false
+
+  const db = getDatabaseInstance()
+  if (!db) throw new Error('Firebase Realtime Database não está disponível.')
+
+  await set(ref(db, `cadastros_logisticos/destinatarios/${id}`), null)
+  saveLocalCustomDestinatarios(filtered)
+  return true
 }
 
 // -------------------------------------------------------------
 // API PÚBLICA DE TRANSBORDOS
 // -------------------------------------------------------------
 export function getAllTransbordos(): CadastroTransbordo[] {
-  const custom = loadLocalCustomTransbordos()
-  return [...custom, ...SISTEMA_TRANSBORDOS_PADRAO]
+  return loadLocalCustomTransbordos()
 }
 
 export function getCustomTransbordos(): CadastroTransbordo[] {
   return loadLocalCustomTransbordos()
 }
 
-export function saveCustomTransbordo(
-  item: Omit<CadastroTransbordo, 'id' | 'isSistema' | 'criadoEm'> & { id?: string }
-): CadastroTransbordo {
+export async function refreshCustomTransbordosFromFirebase(): Promise<{ remoteCount: number }> {
+  const db = getDatabaseInstance()
+  if (!db) throw new Error('Firebase Realtime Database não está disponível.')
+
+  const snapshot = await get(ref(db, 'cadastros_logisticos/transbordos'))
+  if (!snapshot.exists()) return { remoteCount: 0 }
+
+  const remoteValue = snapshot.val()
+  if (!remoteValue || typeof remoteValue !== 'object' || Array.isArray(remoteValue)) {
+    return { remoteCount: 0 }
+  }
+
+  const merged = new Map<string, CadastroTransbordo>()
+  loadLocalCustomTransbordos().forEach((item) => merged.set(item.id, item))
+  const remoteEntries = Object.entries(remoteValue)
+  let remoteCount = 0
+  remoteEntries.forEach(([key, value]) => {
+    if (!value || typeof value !== 'object') return
+    const item = value as CadastroTransbordo
+    const id = item.id || key
+    if (item.cnpj && item.cnpj.replace(/\D/g, '').length === 14 && id) {
+      merged.set(id, { ...item, id })
+      remoteCount++
+    }
+  })
+
+  saveLocalCustomTransbordos(Array.from(merged.values()))
+  return { remoteCount }
+}
+
+export async function saveCustomTransbordo(
+  item: Omit<CadastroTransbordo, 'id' | 'criadoEm'> & { id?: string }
+): Promise<CadastroTransbordo> {
   const current = loadLocalCustomTransbordos()
   const now = Date.now()
   const operator = getOperatorName()
@@ -1123,55 +943,30 @@ export function saveCustomTransbordo(
     nome: item.nome.trim().toUpperCase(),
     cnpj: item.cnpj ? item.cnpj.trim() : undefined,
     aliases: (item.aliases || []).map((a) => a.trim()).filter(Boolean),
-    isSistema: false,
     ativo: item.ativo !== false,
     criadoEm: now,
     criadoPor: item.criadoPor || operator,
   }
 
-  const existingIdx = current.findIndex((c) => c.id === id)
-  let updatedList: CadastroTransbordo[] = []
+  await syncToFirebase('transbordos', newEntry)
 
-  if (existingIdx >= 0) {
-    updatedList = [...current]
-    updatedList[existingIdx] = newEntry
-  } else {
-    updatedList = [newEntry, ...current]
-  }
-
-  saveLocalCustomTransbordos(updatedList)
-
-  // Sincroniza em segundo plano com Firebase Realtime Database se conectado
-  pushToFirebase('transbordos', newEntry)
+  const updatedList = current.filter((entry) => entry.id !== id)
+  saveLocalCustomTransbordos([newEntry, ...updatedList])
 
   return newEntry
 }
 
-export function deleteCustomTransbordo(id: string): boolean {
+export async function deleteCustomTransbordo(id: string): Promise<boolean> {
   const current = loadLocalCustomTransbordos()
   const filtered = current.filter((c) => c.id !== id)
   if (filtered.length !== current.length) {
+    const db = getDatabaseInstance()
+    if (!db) throw new Error('Firebase Realtime Database não está disponível.')
+    await set(ref(db, `cadastros_logisticos/transbordos/${id}`), null)
     saveLocalCustomTransbordos(filtered)
-    deleteFromFirebase('transbordos', id)
     return true
   }
   return false
-}
-
-// -------------------------------------------------------------
-// SINCRONIZAÇÃO EM TEMPO REAL COM O FIREBASE
-// -------------------------------------------------------------
-function pushToFirebase(type: 'destinatarios' | 'transbordos', entry: any): void {
-  try {
-    const db = getDatabaseInstance()
-    if (!db) return
-    const entryRef = ref(db, `cadastros_logisticos/${type}/${entry.id}`)
-    set(entryRef, entry).catch((err) => {
-      console.warn(`[Cadastros] Não foi possível sincronizar ${type} com Firebase:`, err)
-    })
-  } catch (err) {
-    console.warn(`[Cadastros] Não foi possível iniciar a sincronização de ${type} com Firebase:`, err)
-  }
 }
 
 async function syncToFirebase(type: 'destinatarios' | 'transbordos', entry: any): Promise<void> {
@@ -1186,13 +981,82 @@ async function syncToFirebase(type: 'destinatarios' | 'transbordos', entry: any)
   }
 }
 
-function deleteFromFirebase(type: 'destinatarios' | 'transbordos', id: string): void {
-  try {
-    const db = getDatabaseInstance()
-    if (!db) return
-    const entryRef = ref(db, `cadastros_logisticos/${type}/${id}`)
-    set(entryRef, null).catch(() => {})
-  } catch (err) {}
+function mergeRemoteDestinatarios(remoteValue: unknown): void {
+  const remoteMap = new Map<string, CadastroDestinatario>()
+  if (remoteValue && typeof remoteValue === 'object' && !Array.isArray(remoteValue)) {
+    Object.entries(remoteValue).forEach(([key, value]) => {
+      if (!value || typeof value !== 'object') return
+      const item = value as CadastroDestinatario
+      const id = item.id || key
+      if (id) remoteMap.set(id, { ...item, id })
+    })
+  }
+
+  // O Firebase é a fonte da verdade: cadastros removidos do banco deixam de existir localmente.
+  const local = loadLocalCustomDestinatarios()
+  const merged: CadastroDestinatario[] = []
+  const includedIds = new Set<string>()
+  local.forEach((entry) => {
+    const remoteEntry = remoteMap.get(entry.id)
+    if (!remoteEntry) return
+    merged.push(remoteEntry)
+    includedIds.add(entry.id)
+  })
+  remoteMap.forEach((remoteEntry, id) => {
+    if (includedIds.has(id)) return
+    merged.push(remoteEntry)
+    includedIds.add(id)
+  })
+
+  if (JSON.stringify(merged) !== JSON.stringify(local)) {
+    saveLocalCustomDestinatarios(merged)
+  }
+}
+
+function mergeRemoteTransbordos(remoteValue: unknown): void {
+  const remoteMap = new Map<string, CadastroTransbordo>()
+  if (remoteValue && typeof remoteValue === 'object' && !Array.isArray(remoteValue)) {
+    Object.entries(remoteValue).forEach(([key, value]) => {
+      if (!value || typeof value !== 'object') return
+      const item = value as CadastroTransbordo
+      const id = item.id || key
+      if (id) remoteMap.set(id, { ...item, id })
+    })
+  }
+
+  const local = loadLocalCustomTransbordos()
+  const merged: CadastroTransbordo[] = []
+  const includedIds = new Set<string>()
+  local.forEach((entry) => {
+    const remoteEntry = remoteMap.get(entry.id)
+    if (!remoteEntry) return
+    merged.push(remoteEntry)
+    includedIds.add(entry.id)
+  })
+  remoteMap.forEach((remoteEntry, id) => {
+    if (includedIds.has(id)) return
+    merged.push(remoteEntry)
+    includedIds.add(id)
+  })
+
+  if (JSON.stringify(merged) !== JSON.stringify(local)) {
+    saveLocalCustomTransbordos(merged)
+  }
+}
+
+function mergeRemoteContracts(remoteContracts: unknown): void {
+  const localContracts = loadLocalDestinatarioContracts()
+  const mergedContracts: Record<string, ContratoDestinatario> = {}
+  if (remoteContracts && typeof remoteContracts === 'object' && !Array.isArray(remoteContracts)) {
+    Object.entries(remoteContracts).forEach(([cnpj, contract]) => {
+      if (CONTRATOS_DESTINATARIO.includes(contract as ContratoDestinatario)) {
+        mergedContracts[cleanDigits(cnpj)] = contract as ContratoDestinatario
+      }
+    })
+  }
+  if (JSON.stringify(mergedContracts) !== JSON.stringify(localContracts)) {
+    saveLocalDestinatarioContracts(mergedContracts)
+  }
 }
 
 export function subscribeToRemoteCadastros(): () => void {
@@ -1205,57 +1069,15 @@ export function subscribeToRemoteCadastros(): () => void {
     const contractsRef = ref(db, 'cadastros_logisticos/contratos_destinatarios')
 
     const unsubDest = onValue(destRef, (snap) => {
-      if (snap.exists()) {
-        const val = snap.val()
-        const remoteList: CadastroDestinatario[] = Object.values(val)
-        if (remoteList.length > 0) {
-          const local = loadLocalCustomDestinatarios()
-          // Mescla remote com local garantindo IDs únicos
-          const map = new Map<string, CadastroDestinatario>()
-          local.forEach((l) => map.set(l.id, l))
-          remoteList.forEach((r) => map.set(r.id, r))
-          const merged = Array.from(map.values())
-          if (JSON.stringify(merged) !== JSON.stringify(local)) {
-            saveLocalCustomDestinatarios(merged)
-          }
-        }
-      }
+      mergeRemoteDestinatarios(snap.val())
     })
 
     const unsubTrans = onValue(transRef, (snap) => {
-      if (snap.exists()) {
-        const val = snap.val()
-        const remoteList: CadastroTransbordo[] = Object.values(val)
-        if (remoteList.length > 0) {
-          const local = loadLocalCustomTransbordos()
-          const map = new Map<string, CadastroTransbordo>()
-          local.forEach((l) => map.set(l.id, l))
-          remoteList.forEach((r) => map.set(r.id, r))
-          const merged = Array.from(map.values())
-          if (JSON.stringify(merged) !== JSON.stringify(local)) {
-            saveLocalCustomTransbordos(merged)
-          }
-        }
-      }
+      mergeRemoteTransbordos(snap.val())
     })
 
     const unsubContracts = onValue(contractsRef, (snap) => {
-      if (!snap.exists()) return
-      const remoteContracts = snap.val()
-      if (!remoteContracts || typeof remoteContracts !== 'object' || Array.isArray(remoteContracts)) return
-
-      const localContracts = loadLocalDestinatarioContracts()
-      const mergedContracts = { ...localContracts }
-      Object.entries(remoteContracts).forEach(([cnpj, contract]) => {
-        if (CONTRATOS_DESTINATARIO.includes(contract as ContratoDestinatario)) {
-          mergedContracts[cleanDigits(cnpj)] = contract as ContratoDestinatario
-        } else {
-          delete mergedContracts[cleanDigits(cnpj)]
-        }
-      })
-      if (JSON.stringify(mergedContracts) !== JSON.stringify(localContracts)) {
-        saveLocalDestinatarioContracts(mergedContracts)
-      }
+      mergeRemoteContracts(snap.val())
     })
 
     return () => {
@@ -1266,6 +1088,47 @@ export function subscribeToRemoteCadastros(): () => void {
   } catch (err) {
     return () => {}
   }
+}
+
+const REMOTE_CADASTROS_TTL_MS = 30_000
+const REMOTE_CADASTROS_RETRY_MS = 5_000
+let remoteCadastrosLoadedAt = 0
+let remoteCadastrosFailedAt = 0
+let remoteCadastrosRequest: Promise<void> | null = null
+
+export async function ensureRemoteCadastrosLoaded(): Promise<void> {
+  if (typeof window === 'undefined') return
+  const now = Date.now()
+  if (now - remoteCadastrosLoadedAt < REMOTE_CADASTROS_TTL_MS) return
+  // Evita repetir a tentativa (e travar cada nota do lote) enquanto o Firebase está indisponível
+  if (remoteCadastrosFailedAt && now - remoteCadastrosFailedAt < REMOTE_CADASTROS_RETRY_MS) return
+  if (remoteCadastrosRequest) return remoteCadastrosRequest
+
+  const db = getDatabaseInstance()
+  if (!db) return
+
+  remoteCadastrosRequest = (async () => {
+    try {
+      const [destSnapshot, transSnapshot, contractsSnapshot] = await Promise.all([
+        get(ref(db, 'cadastros_logisticos/destinatarios')),
+        get(ref(db, 'cadastros_logisticos/transbordos')),
+        get(ref(db, 'cadastros_logisticos/contratos_destinatarios')),
+      ])
+
+      mergeRemoteDestinatarios(destSnapshot.val())
+      mergeRemoteTransbordos(transSnapshot.val())
+      mergeRemoteContracts(contractsSnapshot.val())
+      remoteCadastrosLoadedAt = Date.now()
+      remoteCadastrosFailedAt = 0
+    } catch (error) {
+      remoteCadastrosFailedAt = Date.now()
+      console.warn('[Cadastros] Não foi possível carregar os cadastros do Firebase antes do processamento:', error)
+    } finally {
+      remoteCadastrosRequest = null
+    }
+  })()
+
+  return remoteCadastrosRequest
 }
 
 export function subscribeCadastrosChanges(callback: () => void): () => void {
@@ -1283,17 +1146,124 @@ export function subscribeCadastrosChanges(callback: () => void): () => void {
 // -------------------------------------------------------------
 
 /**
+ * Raízes de CNPJ de transportadoras que nunca podem ser confundidas com o Destinatário da nota.
+ */
+export const CARRIER_CNPJ_ROOTS = [
+  '02387241',
+  '10991380',
+  '49964752',
+  '13370835',
+  '52618139',
+  '04286197',
+  '04721589',
+  '00414545',
+]
+
+export function isCarrierCnpjRoot(rawCnpj?: string): boolean {
+  const digits = cleanDigits(rawCnpj)
+  return Boolean(digits) && CARRIER_CNPJ_ROOTS.some((root) => digits.startsWith(root))
+}
+
+export interface DestinatarioLookupOptions {
+  emitenteCnpj?: string
+  excludeCnpjs?: Iterable<string>
+}
+
+export interface DestinatarioCadastroMatch {
+  nome: string
+  cnpj: string
+  matchedBy: 'cnpj' | 'cnpj-no-texto' | 'nome'
+}
+
+function getRegisteredCnpjs(dest: CadastroDestinatario): string[] {
+  return [dest.cnpjPrincipal, ...(dest.cnpjsAdicionais || [])].map(cleanDigits).filter(Boolean)
+}
+
+function extractCnpjCandidatesFromText(text?: string): Set<string> {
+  const candidates = new Set<string>()
+  if (!text) return candidates
+
+  // Chaves de acesso (44 dígitos, colados ou em grupos de 4) carregam o CNPJ do emitente
+  // e não podem ser lidas como CNPJ de destinatário.
+  const textWithoutKeys = text
+    .replace(/\b(?:\d{4}[\s.-]?){10}\d{4}\b/g, ' ')
+    .replace(/\b\d{44}\b/g, ' ')
+
+  const matches = textWithoutKeys.match(
+    /(?<!\d)\d{2}[\s./-]*\d{3}[\s./-]*\d{3}[\s./-]*\d{4}[\s./-]*\d{2}(?!\d)/g
+  )
+  if (!matches) return candidates
+
+  for (const match of matches) {
+    const digits = cleanDigits(match)
+    if (digits.length === 14) candidates.add(digits)
+  }
+
+  return candidates
+}
+
+/**
+ * Camada de recuperação: procura no texto da nota algum CNPJ que JÁ esteja cadastrado
+ * como Destinatário (principal, filiais ou raízes cadastradas), ignorando emitente,
+ * transportadoras e CNPJs explicitamente excluídos (ex.: locais de retirada/entrega).
+ */
+export function findDestinatarioByCnpjInText(
+  text: string | undefined,
+  options: DestinatarioLookupOptions = {}
+): { nome: string; cnpj: string } | null {
+  const candidates = extractCnpjCandidatesFromText(text)
+  if (candidates.size === 0) return null
+
+  const excluded = new Set<string>()
+  const emitenteDigits = cleanDigits(options.emitenteCnpj)
+  if (emitenteDigits.length === 14) {
+    excluded.add(emitenteDigits)
+    excluded.add(emitenteDigits.slice(0, 8))
+  }
+  for (const value of options.excludeCnpjs || []) {
+    const digits = cleanDigits(value)
+    if (digits.length === 14) excluded.add(digits)
+  }
+
+  const validCandidates = Array.from(candidates).filter(
+    (candidate) =>
+      !excluded.has(candidate) &&
+      !excluded.has(candidate.slice(0, 8)) &&
+      !isCarrierCnpjRoot(candidate)
+  )
+  if (validCandidates.length === 0) return null
+
+  const allDest = getAllDestinatarios().filter((dest) => dest.ativo !== false)
+
+  for (const dest of allDest) {
+    const registered = getRegisteredCnpjs(dest)
+    const exactMatch = validCandidates.find((candidate) => registered.includes(candidate))
+    if (exactMatch) return { nome: dest.nome, cnpj: exactMatch }
+  }
+
+  for (const dest of allDest) {
+    const registered = getRegisteredCnpjs(dest)
+    const rootMatch = validCandidates.find((candidate) => registered.includes(candidate.slice(0, 8)))
+    if (rootMatch) return { nome: dest.nome, cnpj: rootMatch }
+  }
+
+  return null
+}
+
+/**
  * Busca por correspondência de Destinatário nos cadastros (Personalizados + Padrão).
  * 
  * Verifica por:
  * 1. CNPJ Principal (14 dígitos ou 8 dígitos de raiz)
  * 2. CNPJs adicionais/filiais
- * 3. Nome ou Aliases presentes no nome extraído ou no texto completo (infCpl)
+ * 3. CNPJs cadastrados presentes no texto da nota (excluindo emitente, transportadoras e exclusões)
+ * 4. Nome ou Aliases presentes no nome extraído
  */
 export function matchDestinatarioFromTextOrCnpj(
   rawNome?: string,
   rawCnpj?: string,
-  _fullText?: string
+  fullText?: string,
+  options: DestinatarioLookupOptions = {}
 ): string | null {
   const allDest = getAllDestinatarios().filter((d) => d.ativo !== false)
   const cnpjClean = cleanDigits(rawCnpj)
@@ -1302,8 +1272,12 @@ export function matchDestinatarioFromTextOrCnpj(
   if (cnpjClean) {
     const cnpjMatch = findDestinatarioByCnpj(allDest, cnpjClean)
     if (cnpjMatch) return cnpjMatch.nome
-    if (cnpjClean.length === 14) return null
   }
+
+  const textMatch = fullText ? findDestinatarioByCnpjInText(fullText, options) : null
+  if (textMatch) return textMatch.nome
+
+  if (cnpjClean.length === 14) return null
 
   const nameMatches = allDest.flatMap((dest) => {
     const candidates = [dest.nome, ...(dest.aliases || [])]
@@ -1319,16 +1293,23 @@ export function matchDestinatarioFromTextOrCnpj(
 
 export function resolveDestinatarioCadastro(
   rawNome?: string,
-  rawCnpj?: string
-): { nome: string; cnpj: string } | null {
+  rawCnpj?: string,
+  options: DestinatarioLookupOptions & { fullText?: string } = {}
+): DestinatarioCadastroMatch | null {
   const allDest = getAllDestinatarios().filter((dest) => dest.ativo !== false)
   const cnpjClean = cleanDigits(rawCnpj)
 
   if (cnpjClean) {
     const cnpjMatch = findDestinatarioByCnpj(allDest, cnpjClean)
-    if (cnpjMatch) return { nome: cnpjMatch.nome, cnpj: cnpjClean }
-    return null
+    if (cnpjMatch) return { nome: cnpjMatch.nome, cnpj: cnpjClean, matchedBy: 'cnpj' }
   }
+
+  if (options.fullText) {
+    const textMatch = findDestinatarioByCnpjInText(options.fullText, options)
+    if (textMatch) return { ...textMatch, matchedBy: 'cnpj-no-texto' }
+  }
+
+  if (cnpjClean) return null
 
   const targetName = normalizeSearch(rawNome)
   if (!targetName) return null
@@ -1347,6 +1328,7 @@ export function resolveDestinatarioCadastro(
   return {
     nome: match.dest.nome,
     cnpj: cleanDigits(match.dest.cnpjPrincipal) || '',
+    matchedBy: 'nome',
   }
 }
 
@@ -1354,19 +1336,16 @@ function findDestinatarioByCnpj(
   destinatarios: CadastroDestinatario[],
   cnpj: string
 ): CadastroDestinatario | null {
-  const registeredCnpjs = (dest: CadastroDestinatario) =>
-    [dest.cnpjPrincipal, ...(dest.cnpjsAdicionais || [])].map(cleanDigits).filter(Boolean)
-
-  const exactMatch = destinatarios.find((dest) => registeredCnpjs(dest).includes(cnpj))
+  const exactMatch = destinatarios.find((dest) => getRegisteredCnpjs(dest).includes(cnpj))
   if (exactMatch) return exactMatch
 
   if (cnpj.length === 14) {
     const root = cnpj.slice(0, 8)
-    return destinatarios.find((dest) => registeredCnpjs(dest).includes(root)) || null
+    return destinatarios.find((dest) => getRegisteredCnpjs(dest).includes(root)) || null
   }
 
   if (cnpj.length === 8) {
-    return destinatarios.find((dest) => registeredCnpjs(dest).some(
+    return destinatarios.find((dest) => getRegisteredCnpjs(dest).some(
       (registeredCnpj) => registeredCnpj.length === 14 && registeredCnpj.startsWith(cnpj)
     )) || null
   }
@@ -1374,158 +1353,93 @@ function findDestinatarioByCnpj(
   return null
 }
 
-export interface SavedNoteRecipient {
+export function resolveTransbordoFromText(text?: string): CadastroTransbordo | null {
+  return resolveCustomTransbordoByCnpjInText(text)
+}
+
+export function resolveCustomTransbordoFromText(text?: string): CadastroTransbordo | null {
+  return resolveCustomTransbordoByCnpjInText(text)
+}
+
+export function resolveCustomTransbordoByCnpjInText(text?: string): CadastroTransbordo | null {
+  if (!text) return null
+
+  const transbordos = getAllTransbordos().filter((transbordo) => transbordo.ativo !== false)
+  for (const transbordo of transbordos) {
+    const cnpj = transbordo.cnpj?.replace(/\D/g, '') || ''
+    if (cnpj.length !== 14) continue
+
+    const cnpjPattern = cnpj.split('').join('[\\s./-]*')
+    if (new RegExp(`(?<!\\d)${cnpjPattern}(?!\\d)`).test(text)) return transbordo
+  }
+
+  return null
+}
+
+export interface TransbordoDigitacaoMatch {
   nome: string
   cnpj: string
 }
 
-let savedNoteRecipientsCache: SavedNoteRecipient[] = []
-let savedNoteRecipientsCacheAt = 0
-let savedNoteRecipientsRequest: Promise<SavedNoteRecipient[]> | null = null
-
-async function getSavedNoteRecipients(): Promise<SavedNoteRecipient[]> {
-  if (Date.now() - savedNoteRecipientsCacheAt < 60_000) {
-    return savedNoteRecipientsCache
-  }
-  if (savedNoteRecipientsRequest) return savedNoteRecipientsRequest
-
-  const db = getDatabaseInstance()
-  if (!db) return []
-
-  savedNoteRecipientsRequest = (async () => {
-    try {
-      const historyRef = query(ref(db, 'vlic_telemetry/conference_dashboards'), limitToLast(100))
-      const latestRef = ref(db, 'vlic_telemetry/latest_conference_dashboard')
-      const [historySnapshot, latestSnapshot] = await Promise.all([get(historyRef), get(latestRef)])
-      const snapshots: unknown[] = []
-
-      if (historySnapshot.exists()) {
-        const history = historySnapshot.val()
-        if (history && typeof history === 'object') snapshots.push(...Object.values(history))
-      }
-      if (latestSnapshot.exists()) snapshots.push(latestSnapshot.val())
-
-      const unique = new Map<string, SavedNoteRecipient>()
-      for (const value of snapshots) {
-        if (!value || typeof value !== 'object' || !Array.isArray((value as { notes?: unknown }).notes)) continue
-        for (const note of (value as { notes: unknown[] }).notes) {
-          if (!note || typeof note !== 'object') continue
-          const record = note as { destNome?: unknown; destCNPJ?: unknown }
-          const nome = typeof record.destNome === 'string' ? record.destNome.trim() : ''
-          const cnpj = typeof record.destCNPJ === 'string' ? cleanDigits(record.destCNPJ) : ''
-          if (!nome || cnpj.length !== 14) continue
-          unique.set(`${normalizeSearch(nome)}:${cnpj}`, { nome, cnpj })
-        }
-      }
-
-      savedNoteRecipientsCache = Array.from(unique.values())
-      savedNoteRecipientsCacheAt = Date.now()
-      return savedNoteRecipientsCache
-    } catch (error) {
-      console.warn('Não foi possível consultar destinatários das notas salvas no Firebase:', error)
-      return savedNoteRecipientsCache
-    } finally {
-      savedNoteRecipientsRequest = null
-    }
-  })()
-
-  return savedNoteRecipientsRequest
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-export async function resolveSavedNoteDestinatario(
-  rawNome?: string,
-  rawCnpj?: string,
-  sourceText?: string
-): Promise<{ nome: string; cnpj: string } | null> {
-  const recipients = await getSavedNoteRecipients()
-  return matchSavedNoteDestinatario(recipients, rawNome, rawCnpj, sourceText)
-}
+function resolveTransbordoByNameInText(text: string): CadastroTransbordo | null {
+  const haystack = normalizeSearch(text)
+  if (!/\bTRANSBORDO\b/.test(haystack)) return null
 
-export function matchSavedNoteDestinatario(
-  recipients: SavedNoteRecipient[],
-  _rawNome?: string,
-  rawCnpj?: string,
-  _sourceText?: string
-): SavedNoteRecipient | null {
-  const cnpj = cleanDigits(rawCnpj)
-
-  if (cnpj.length === 14) {
-    const exactCnpjMatch = recipients.find((recipient) => recipient.cnpj === cnpj)
-    if (exactCnpjMatch) return exactCnpjMatch
+  const transbordos = getAllTransbordos().filter((transbordo) => transbordo.ativo !== false)
+  for (const transbordo of transbordos) {
+    const names = [transbordo.nome, ...(transbordo.aliases || [])]
+      .map((name) => normalizeSearch(name))
+      .filter((name) => name.length >= 5)
+    const found = names.some((name) =>
+      new RegExp(`(?<![A-Z0-9])${escapeRegExp(name)}(?![A-Z0-9])`).test(haystack)
+    )
+    if (found) return transbordo
   }
-
   return null
 }
 
-/**
- * Busca por correspondência de Transbordo nos cadastros (Personalizados + Padrão).
- * 
- * Verifica por:
- * 1. CNPJ do armazém/transbordo no texto
- * 2. Nome do transbordo ou cidade
- * 3. Aliases/palavras-chave específicas configuradas pelo usuário
- */
+export function resolveTransbordoForDigitacaoNote(note: any): TransbordoDigitacaoMatch | null {
+  if (!note || note.error) return null
+
+  if (note.nfeData?.transbordoFromDcl) {
+    const cadastro = resolveCustomTransbordoByCnpjInText(note.nfeData.transbordoCnpj)
+    if (!cadastro) return null
+
+    const digits = (cadastro.cnpj || '').replace(/\D/g, '')
+    const cnpj = digits.length === 14
+      ? `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`
+      : cadastro.cnpj || ''
+    return { nome: cadastro.nome, cnpj }
+  }
+
+  const noteText = [
+    note.xmlContent,
+    note.xmlGerado,
+    note.rawSnippet,
+    note.rawText,
+    note.text,
+    note.nfeData?.informacoesComplementares,
+    note.parsedData?.infCpl,
+    note.infCpl,
+    note.transbordoCnpj,
+    note.nfeData?.transbordoCnpj,
+    note.parsedData?.transbordoCnpj,
+  ].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).join(' ')
+  const cadastro =
+    resolveCustomTransbordoByCnpjInText(noteText) || resolveTransbordoByNameInText(noteText)
+
+  if (!cadastro) return null
+  const digits = (cadastro.cnpj || '').replace(/\D/g, '')
+  const cnpj = digits.length === 14
+    ? `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`
+    : cadastro.cnpj || ''
+  return { nome: cadastro.nome, cnpj }
+}
+
 export function matchTransbordoFromText(text?: string): string | null {
-  if (!text) return null
-  const allTrans = getAllTransbordos().filter((t) => t.ativo !== false)
-  const normText = normalizeSearch(text)
-
-  // 1. Procura por CNPJ de transbordos cadastrados (customizados e padrão)
-  for (const t of allTrans) {
-    if (t.cnpj) {
-      const clean = cleanDigits(t.cnpj)
-      if (clean && clean.length >= 8) {
-        if (normText.includes(clean)) {
-          return t.nome
-        }
-        // formato pontuado
-        if (clean.length === 14) {
-          const fmt = `${clean.slice(0, 2)}.${clean.slice(2, 5)}.${clean.slice(5, 8)}/${clean.slice(8, 12)}-${clean.slice(12, 14)}`
-          if (normText.includes(fmt)) {
-            return t.nome
-          }
-        }
-      }
-    }
-  }
-
-  // 2. Procura por Nome ou Aliases dos transbordos
-  // Customizados são avaliados primeiro
-  for (const t of allTrans) {
-    const nomeNorm = normalizeSearch(t.nome)
-    if (nomeNorm.length >= 4) {
-      const escaped = nomeNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const regex = new RegExp(`(?:TRANSBORDO|LOCAL|CIDADE|EM|NO|NA)?\\s*\\b${escaped}\\b`, 'i')
-      if (regex.test(normText)) {
-        return t.nome
-      }
-    }
-
-    if (t.aliases && t.aliases.length > 0) {
-      for (const alias of t.aliases) {
-        const aliasNorm = normalizeSearch(alias)
-        if (aliasNorm.length >= 3) {
-          const escaped = aliasNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          const regex = new RegExp(`\\b${escaped}\\b`, 'i')
-          if (regex.test(normText)) {
-            return t.nome
-          }
-        }
-      }
-    }
-
-    // Se tiver cidade e a palavra "TRANSBORDO" estiver próxima
-    if (t.cidade) {
-      const cidNorm = normalizeSearch(t.cidade)
-      if (cidNorm.length >= 4) {
-        const escaped = cidNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        const regex = new RegExp(`(?:TRANSBORDO|SOFRERA\\s+TRANSBORDO)\\s*[:=-]?\\s*.*?\\b${escaped}\\b`, 'i')
-        if (regex.test(normText)) {
-          return t.nome
-        }
-      }
-    }
-  }
-
-  return null
+  return resolveTransbordoFromText(text)?.nome || null
 }

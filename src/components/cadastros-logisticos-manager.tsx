@@ -60,6 +60,17 @@ interface BulkDestinatarioRow {
   line: number
 }
 
+interface BulkTransbordoRow {
+  nome: string
+  cnpj: string
+  cidade: string
+  uf: string
+  operadora: string
+  aliases: string
+  observacoes: string
+  line: number
+}
+
 function splitDelimitedRow(line: string, delimiter: string): string[] {
   const values: string[] = []
   let value = ''
@@ -97,6 +108,12 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   )
   const [bulkDestError, setBulkDestError] = useState('')
   const [isSavingBulkDest, setIsSavingBulkDest] = useState(false)
+  const [isBulkTransModalOpen, setIsBulkTransModalOpen] = useState(false)
+  const [bulkTransRows, setBulkTransRows] = useState<BulkTransbordoRow[]>(
+    () => Array.from({ length: 5 }, () => ({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 }))
+  )
+  const [bulkTransError, setBulkTransError] = useState('')
+  const [isSavingBulkTrans, setIsSavingBulkTrans] = useState(false)
   const [isBulkEditModalOpen, setIsBulkEditModalOpen] = useState(false)
   const [bulkEditFilter, setBulkEditFilter] = useState('')
   const [bulkEditSelectedIds, setBulkEditSelectedIds] = useState<string[]>([])
@@ -132,6 +149,8 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   const [destCidade, setDestCidade] = useState('')
   const [destUf, setDestUf] = useState('')
   const [destObservacoes, setDestObservacoes] = useState('')
+  const [isSavingDestinatario, setIsSavingDestinatario] = useState(false)
+  const [destSaveError, setDestSaveError] = useState('')
 
   // Formulário Transbordo
   const [transNome, setTransNome] = useState('')
@@ -141,6 +160,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   const [transOperadora, setTransOperadora] = useState<'RUMO' | 'VLI' | 'OUTRA' | string>('RUMO')
   const [transAliases, setTransAliases] = useState('')
   const [transObservacoes, setTransObservacoes] = useState('')
+  const [isSavingTransbordo, setIsSavingTransbordo] = useState(false)
 
   // Carrega e assina atualizações
   const reloadData = () => {
@@ -159,6 +179,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   // Limpa formulário de Destinatário
   const openNewDestModal = () => {
     setEditingDest(null)
+    setDestSaveError('')
     setDestNome('')
     setDestNomenclatura('')
     setDestNomenclaturaRemetente('')
@@ -174,6 +195,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
 
   const openEditDestModal = (dest: CadastroDestinatario) => {
     setEditingDest(dest)
+    setDestSaveError('')
     setDestNome(dest.nome)
     setDestNomenclatura(dest.nomenclatura || '')
     setDestNomenclaturaRemetente(dest.nomenclaturaRemetente || '')
@@ -190,6 +212,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   // Salvar Destinatário
   const handleSaveDestinatario = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isSavingDestinatario) return
     if (!destNome.trim()) {
       onNotify?.('Informe o nome ou razão social do destinatário.', 'error')
       return
@@ -211,8 +234,10 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       .filter(Boolean)
 
     let recipientChanged = false
+    let saveWarning = ''
+    setIsSavingDestinatario(true)
+    setDestSaveError('')
     try {
-      await saveDestinatarioContract(cleanCnpj, destContrato)
       recipientChanged =
         !editingDest?.isSistema ||
         destNome.trim().toUpperCase() !== editingDest.nome ||
@@ -225,7 +250,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
         destObservacoes.trim() !== (editingDest.observacoes || '')
 
       if (recipientChanged) {
-        await saveCustomDestinatario({
+        const recipientToSave = {
           id: editingDest && !editingDest.isSistema ? editingDest.id : undefined,
           nome: destNome.trim().toUpperCase(),
           nomenclatura: destNomenclatura.trim(),
@@ -237,25 +262,63 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
           uf: destUf.trim().toUpperCase(),
           observacoes: destObservacoes.trim(),
           ativo: true,
-        })
+        }
+        try {
+          await saveCustomDestinatario(recipientToSave)
+        } catch (err) {
+          const wasSavedLocally = getCustomDestinatarios().some((recipient) =>
+            recipient.cnpjPrincipal.replace(/\D/g, '') === cleanCnpj &&
+            recipient.nome === recipientToSave.nome &&
+            recipient.nomenclatura === recipientToSave.nomenclatura &&
+            recipient.nomenclaturaRemetente === recipientToSave.nomenclaturaRemetente &&
+            (recipient.cnpjsAdicionais || []).join(',') === adCnpjs.join(',') &&
+            recipient.aliases.join(',') === aliases.join(',') &&
+            recipient.cidade === recipientToSave.cidade &&
+            recipient.uf === recipientToSave.uf &&
+            recipient.observacoes === recipientToSave.observacoes
+          )
+          if (!wasSavedLocally) throw err
+          console.error('Destinatário salvo localmente, mas houve falha ao sincronizar com Firebase:', err)
+          saveWarning = 'Cadastro salvo neste dispositivo, mas não foi possível sincronizá-lo com o Firebase.'
+        }
+      }
+
+      const currentContract = editingDest?.contrato || ''
+      if (destContrato !== currentContract) {
+        try {
+          await saveDestinatarioContract(cleanCnpj, destContrato)
+        } catch (err) {
+          const savedContract = getAllDestinatarios().find(
+            (recipient) => recipient.cnpjPrincipal.replace(/\D/g, '') === cleanCnpj
+          )?.contrato || ''
+          if (savedContract !== destContrato) throw err
+          console.error('Contrato salvo localmente, mas houve falha ao sincronizar com Firebase:', err)
+          saveWarning = saveWarning
+            ? `${saveWarning} O contrato também ficou salvo apenas neste dispositivo.`
+            : 'Contrato salvo neste dispositivo, mas não foi possível sincronizá-lo com o Firebase.'
+        }
       }
 
     } catch (err) {
-      onNotify?.(
-        err instanceof Error
-          ? `Erro ao salvar/sincronizar destinatário: ${err.message}`
-          : 'Erro ao salvar/sincronizar destinatário.',
-        'error'
-      )
+      const message = err instanceof Error
+        ? `Erro ao salvar destinatário: ${err.message}`
+        : 'Erro ao salvar destinatário.'
+      setDestSaveError(message)
+      onNotify?.(message, 'error')
       return
+    } finally {
+      setIsSavingDestinatario(false)
     }
 
     setIsDestModalOpen(false)
     reloadData()
-    onNotify?.(editingDest?.isSistema && recipientChanged
-      ? `Personalização salva. O nome "${destNome.trim().toUpperCase()}" substituirá o padrão nas notas correspondentes.`
-      : `Destinatário "${destNome.trim().toUpperCase()}" e contrato salvos com sucesso.`,
-    'success')
+    onNotify?.(
+      saveWarning ||
+        (editingDest?.isSistema && recipientChanged
+          ? `Personalização salva. O nome "${destNome.trim().toUpperCase()}" substituirá o padrão nas notas correspondentes.`
+          : `Destinatário "${destNome.trim().toUpperCase()}" e contrato salvos com sucesso.`),
+      saveWarning ? 'warning' : 'success'
+    )
   }
 
   const updateBulkDestCell = (
@@ -416,12 +479,175 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
     }
   }
 
-  // Deletar Destinatário
-  const handleDeleteDestinatario = (id: string, nome: string) => {
-    if (window.confirm(`Tem certeza que deseja remover o destinatário "${nome}" dos cadastros personalizados?`)) {
-      deleteCustomDestinatario(id)
+  const updateBulkTransCell = (
+    rowIndex: number,
+    column: keyof Omit<BulkTransbordoRow, 'line'>,
+    value: string
+  ) => {
+    setBulkTransError('')
+    setBulkTransRows((current) => {
+      const updated = [...current]
+      while (updated.length <= rowIndex) {
+        updated.push({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })
+      }
+      updated[rowIndex] = { ...updated[rowIndex], [column]: value }
+      return updated
+    })
+  }
+
+  const handleBulkTransPaste = (
+    event: React.ClipboardEvent<HTMLInputElement>,
+    startRow: number,
+    startColumn: number
+  ) => {
+    const pastedText = event.clipboardData.getData('text')
+    if (!pastedText.includes('\t') && !pastedText.includes('\n') && !pastedText.includes(';')) return
+
+    event.preventDefault()
+    setBulkTransError('')
+    const lines = pastedText.trimEnd().split(/\r?\n/)
+    const delimiter = pastedText.includes('\t') ? '\t' : pastedText.includes(';') ? ';' : ','
+    const matrix = lines.map((line) => splitDelimitedRow(line, delimiter))
+    const firstRow = matrix[0]?.map(normalizeSearchText) || []
+    const hasHeader = startRow === 0 && startColumn === 0 &&
+      firstRow.some((cell) => cell.includes('TRANSBORDO') || cell.includes('NOME')) &&
+      firstRow.some((cell) => cell.includes('CNPJ') || cell.includes('CIDADE') || cell.includes('OPERADORA'))
+    const rowsToPaste = hasHeader ? matrix.slice(1) : matrix
+    const columns: Array<keyof Omit<BulkTransbordoRow, 'line'>> = [
+      'nome',
+      'cnpj',
+      'cidade',
+      'uf',
+      'operadora',
+      'aliases',
+      'observacoes',
+    ]
+
+    setBulkTransRows((current) => {
+      const updated = [...current]
+      rowsToPaste.forEach((values, rowOffset) => {
+        const targetRow = startRow + rowOffset
+        while (updated.length <= targetRow) {
+          updated.push({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })
+        }
+        values.forEach((value, columnOffset) => {
+          const targetColumn = columns[startColumn + columnOffset]
+          if (targetColumn) updated[targetRow] = { ...updated[targetRow], [targetColumn]: value }
+        })
+      })
+      return updated
+    })
+  }
+
+  const handleBulkSaveTransbordos = async () => {
+    const rows = bulkTransRows
+      .map((row, index) => ({ ...row, line: index + 1 }))
+      .filter((row) => row.nome.trim() || row.cnpj.trim() || row.cidade.trim() || row.uf.trim() || row.aliases.trim() || row.observacoes.trim())
+
+    if (rows.length === 0) {
+      const message = 'Preencha ao menos uma linha com o nome do transbordo.'
+      setBulkTransError(message)
+      onNotify?.(message, 'error')
+      return
+    }
+
+    const invalidRows: string[] = []
+    const seenCnpjs = new Set<string>()
+    rows.forEach((row) => {
+      const cleanCnpj = row.cnpj.replace(/\D/g, '')
+      const operator = normalizeSearchText(row.operadora.trim())
+      if (!row.nome.trim()) {
+        invalidRows.push(`linha ${row.line}: informe o nome do transbordo`)
+      }
+      if (row.cnpj.trim() && cleanCnpj.length !== 14) {
+        invalidRows.push(`linha ${row.line}: CNPJ inválido`)
+      } else if (cleanCnpj && seenCnpjs.has(cleanCnpj)) {
+        invalidRows.push(`linha ${row.line}: CNPJ duplicado na lista`)
+      } else if (cleanCnpj) {
+        seenCnpjs.add(cleanCnpj)
+      }
+      if (operator && !['RUMO', 'VLI', 'OUTRA'].includes(operator) &&
+          !operator.startsWith('RUMO LOGISTICA') &&
+          !operator.startsWith('VLI MULTIMODAL') &&
+          !operator.startsWith('OUTRA ')) {
+        invalidRows.push(`linha ${row.line}: operadora deve ser RUMO, VLI ou OUTRA`)
+      }
+    })
+
+    if (invalidRows.length > 0) {
+      const message = `Revise a lista: ${invalidRows.slice(0, 5).join('; ')}${invalidRows.length > 5 ? '; ...' : ''}.`
+      setBulkTransError(message)
+      onNotify?.(message, 'error')
+      return
+    }
+
+    setBulkTransError('')
+    setIsSavingBulkTrans(true)
+    let processedCount = 0
+    try {
+      const existingTransbordos = [...getCustomTransbordos()]
+      for (const row of rows) {
+        const cleanCnpj = row.cnpj.replace(/\D/g, '')
+        const nameKey = normalizeSearchText(row.nome.trim())
+        const existing = cleanCnpj
+          ? existingTransbordos.find((transbordo) => transbordo.cnpj?.replace(/\D/g, '') === cleanCnpj)
+          : existingTransbordos.find((transbordo) => normalizeSearchText(transbordo.nome) === nameKey)
+        const operatorInput = normalizeSearchText(row.operadora.trim())
+        const operator = operatorInput.includes('RUMO')
+          ? 'RUMO'
+          : operatorInput.includes('VLI')
+            ? 'VLI'
+            : operatorInput.includes('OUTRA')
+              ? 'OUTRA'
+              : ''
+        const savedTransbordo = await saveCustomTransbordo({
+          id: existing?.id,
+          nome: row.nome.trim().toUpperCase(),
+          cnpj: cleanCnpj ? formatCNPJ(cleanCnpj) : existing?.cnpj,
+          cidade: row.cidade.trim() || existing?.cidade || '',
+          uf: row.uf.trim().toUpperCase() || existing?.uf || '',
+          operadora: operator || existing?.operadora || 'RUMO',
+          aliases: row.aliases.trim()
+            ? row.aliases.split(/[,;|]/).map((alias) => alias.trim()).filter(Boolean)
+            : existing?.aliases || [],
+          observacoes: row.observacoes.trim() || existing?.observacoes || '',
+          ativo: true,
+        })
+        const existingIndex = existingTransbordos.findIndex((transbordo) => transbordo.id === savedTransbordo.id)
+        if (existingIndex >= 0) existingTransbordos[existingIndex] = savedTransbordo
+        else existingTransbordos.push(savedTransbordo)
+        processedCount += 1
+      }
       reloadData()
-      onNotify?.(`Destinatário "${nome}" removido com sucesso.`, 'info')
+      setBulkTransRows(Array.from({ length: 5 }, () => ({ nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 })))
+      setBulkTransError('')
+      setIsBulkTransModalOpen(false)
+      onNotify?.(`${processedCount} transbordo(s) cadastrado(s)/atualizado(s) no Firebase com sucesso.`, 'success')
+    } catch (err) {
+      reloadData()
+      const message = `${processedCount} transbordo(s) foram processados antes da falha. A grade foi mantida; corrija ou tente novamente. ${
+        err instanceof Error ? err.message : 'Ocorreu um erro ao salvar a lista.'
+      }`
+      setBulkTransError(message)
+      onNotify?.(message, 'error')
+    } finally {
+      setIsSavingBulkTrans(false)
+    }
+  }
+
+  // Deletar Destinatário
+  const handleDeleteDestinatario = async (id: string, nome: string) => {
+    if (window.confirm(`Tem certeza que deseja remover o destinatário "${nome}" dos cadastros personalizados?`)) {
+      try {
+        await deleteCustomDestinatario(id)
+        reloadData()
+        onNotify?.(`Destinatário "${nome}" removido do Firebase.`, 'info')
+      } catch (err) {
+        const message = err instanceof Error
+          ? `Não foi possível remover o destinatário do Firebase: ${err.message}`
+          : 'Não foi possível remover o destinatário do Firebase.'
+        onNotify?.(message, 'error')
+      }
     }
   }
 
@@ -451,7 +677,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   }
 
   // Salvar Transbordo
-  const handleSaveTransbordo = (e: React.FormEvent) => {
+  const handleSaveTransbordo = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!transNome.trim()) {
       onNotify?.('Informe o nome ou identificação do transbordo.', 'error')
@@ -463,32 +689,49 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       .map((s) => s.trim())
       .filter(Boolean)
 
-    saveCustomTransbordo({
-      id: editingTrans?.id,
-      nome: transNome.trim().toUpperCase(),
-      cnpj: transCnpj ? formatCNPJ(transCnpj) : undefined,
-      cidade: transCidade.trim(),
-      uf: transUf.trim().toUpperCase(),
-      operadora: transOperadora,
-      aliases,
-      observacoes: transObservacoes.trim(),
-      ativo: true,
-    })
+    setIsSavingTransbordo(true)
+    try {
+      await saveCustomTransbordo({
+        id: editingTrans?.id,
+        nome: transNome.trim().toUpperCase(),
+        cnpj: transCnpj ? formatCNPJ(transCnpj) : undefined,
+        cidade: transCidade.trim(),
+        uf: transUf.trim().toUpperCase(),
+        operadora: transOperadora,
+        aliases,
+        observacoes: transObservacoes.trim(),
+        ativo: true,
+      })
 
-    setIsTransModalOpen(false)
-    reloadData()
-    onNotify?.(
-      `Transbordo "${transNome.trim().toUpperCase()}" salvo com sucesso! O sistema passará a reconhecê-lo automaticamente nas notas.`,
-      'success'
-    )
+      setIsTransModalOpen(false)
+      reloadData()
+      onNotify?.(
+        `Transbordo "${transNome.trim().toUpperCase()}" salvo no Firebase com sucesso.`,
+        'success'
+      )
+    } catch (err) {
+      const message = err instanceof Error
+        ? `Não foi possível salvar o transbordo no Firebase: ${err.message}`
+        : 'Não foi possível salvar o transbordo no Firebase.'
+      onNotify?.(message, 'error')
+    } finally {
+      setIsSavingTransbordo(false)
+    }
   }
 
   // Deletar Transbordo
-  const handleDeleteTransbordo = (id: string, nome: string) => {
+  const handleDeleteTransbordo = async (id: string, nome: string) => {
     if (window.confirm(`Tem certeza que deseja remover o transbordo "${nome}" dos cadastros personalizados?`)) {
-      deleteCustomTransbordo(id)
-      reloadData()
-      onNotify?.(`Transbordo "${nome}" removido com sucesso.`, 'info')
+      try {
+        await deleteCustomTransbordo(id)
+        reloadData()
+        onNotify?.(`Transbordo "${nome}" removido do Firebase.`, 'info')
+      } catch (err) {
+        const message = err instanceof Error
+          ? `Não foi possível remover o transbordo do Firebase: ${err.message}`
+          : 'Não foi possível remover o transbordo do Firebase.'
+        onNotify?.(message, 'error')
+      }
     }
   }
 
@@ -632,9 +875,6 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   // Filtragem dos Transbordos
   const filteredTransbordos = useMemo(() => {
     return transbordos.filter((t) => {
-      if (originFilter === 'CUSTOM' && t.isSistema) return false
-      if (originFilter === 'SISTEMA' && !t.isSistema) return false
-
       if (!searchFilter.trim()) return true
       const q = normalizeSearchText(searchFilter.trim())
       const digitsQuery = searchFilter.replace(/\D/g, '')
@@ -644,10 +884,9 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       const inCidade = normalizeSearchText(t.cidade || '').includes(q)
       return inNome || inCnpj || inAliases || inCidade
     })
-  }, [transbordos, searchFilter, originFilter])
+  }, [transbordos, searchFilter])
 
   const customDestCount = destinatarios.filter((d) => !d.isSistema).length
-  const customTransCount = transbordos.filter((t) => !t.isSistema).length
 
   return (
     <div className="space-y-6">
@@ -733,13 +972,6 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
           >
             <Train className="h-4 w-4" />
             <span>Transbordos & Pátios ({transbordos.length})</span>
-            {customTransCount > 0 && (
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeSubTab === 'transbordos' ? 'bg-blue-500 text-white' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-              }`}>
-                +{customTransCount} novos
-              </span>
-            )}
           </button>
         </div>
 
@@ -755,15 +987,17 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
             />
           </div>
 
-          <select
-            value={originFilter}
-            onChange={(e) => setOriginFilter(e.target.value as any)}
-            className="text-xs h-8 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2 text-zinc-700 dark:text-zinc-300 focus:outline-hidden"
-          >
-            <option value="TODOS">Todos</option>
-            <option value="CUSTOM">Apenas Personalizados</option>
-            <option value="SISTEMA">Apenas Padrão</option>
-          </select>
+          {activeSubTab === 'destinatarios' && (
+            <select
+              value={originFilter}
+              onChange={(e) => setOriginFilter(e.target.value as any)}
+              className="text-xs h-8 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2 text-zinc-700 dark:text-zinc-300 focus:outline-hidden"
+            >
+              <option value="TODOS">Todos</option>
+              <option value="CUSTOM">Apenas Personalizados</option>
+              <option value="SISTEMA">Apenas Padrão</option>
+            </select>
+          )}
         </div>
       </div>
 
@@ -987,15 +1221,29 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
             <span>
               Exibindo <strong>{filteredTransbordos.length}</strong> de <strong>{transbordos.length}</strong> transbordo(s) cadastrado(s)
             </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={openNewTransModal}
-              className="text-xs h-7 cursor-pointer text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900"
-            >
-              <Plus className="h-3.5 w-3.5 mr-1" /> Cadastrar Transbordo
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setBulkTransError('')
+                  setIsBulkTransModalOpen(true)
+                }}
+                className="text-xs h-7 cursor-pointer"
+              >
+                Cadastro em massa
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openNewTransModal}
+                className="text-xs h-7 cursor-pointer text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900"
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" /> Cadastrar Transbordo
+              </Button>
+            </div>
           </div>
 
           {filteredTransbordos.length === 0 ? (
@@ -1011,16 +1259,10 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {filteredTransbordos.map((trans) => {
-                const isCustom = !trans.isSistema
-
                 return (
                   <div
                     key={trans.id}
-                    className={`p-3.5 rounded-xl border transition-all space-y-2.5 shadow-2xs ${
-                      isCustom
-                        ? 'border-emerald-300 dark:border-emerald-900 bg-emerald-50/15 dark:bg-emerald-950/10 hover:border-emerald-400'
-                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 hover:border-blue-300 dark:hover:border-blue-800'
-                    }`}
+                    className="p-3.5 rounded-xl border transition-all space-y-2.5 shadow-2xs border-emerald-300 dark:border-emerald-900 bg-emerald-50/15 dark:bg-emerald-950/10 hover:border-emerald-400"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="space-y-0.5">
@@ -1039,15 +1281,6 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                               {trans.operadora}
                             </span>
                           )}
-                          {isCustom ? (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                              Personalizado
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                              Padrão Sistema
-                            </span>
-                          )}
                         </div>
 
                         {(trans.cidade || trans.uf) && (
@@ -1058,27 +1291,24 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                         )}
                       </div>
 
-                      {/* Botões de Ação para Itens Personalizados */}
-                      {isCustom && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openEditTransModal(trans)}
-                            className="p-1 rounded text-zinc-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
-                            title="Editar Transbordo"
-                          >
-                            <Edit2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTransbordo(trans.id, trans.nome)}
-                            className="p-1 rounded text-zinc-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
-                            title="Excluir Transbordo"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditTransModal(trans)}
+                          className="p-1 rounded text-zinc-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
+                          title="Editar Transbordo"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTransbordo(trans.id, trans.nome)}
+                          className="p-1 rounded text-zinc-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                          title="Excluir Transbordo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* CNPJ se houver */}
@@ -1138,7 +1368,12 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       )}
 
       {/* MODAL 1: CADASTRO / EDIÇÃO DE DESTINATÁRIO */}
-      <Dialog open={isDestModalOpen} onOpenChange={setIsDestModalOpen}>
+      <Dialog
+        open={isDestModalOpen}
+        onOpenChange={(open) => {
+          if (!isSavingDestinatario) setIsDestModalOpen(open)
+        }}
+      >
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1156,6 +1391,11 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
           </DialogHeader>
 
           <form onSubmit={handleSaveDestinatario} className="space-y-3.5 py-2">
+            {destSaveError && (
+              <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
+                {destSaveError}
+              </div>
+            )}
             <div>
               <label className="text-xs font-bold text-zinc-700 dark:text-zinc-300 block mb-1">
                 Razão Social / Nome de Exibição <span className="text-rose-500">*</span>
@@ -1303,6 +1543,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 variant="outline"
                 size="sm"
                 onClick={() => setIsDestModalOpen(false)}
+                disabled={isSavingDestinatario}
                 className="text-xs"
               >
                 Cancelar
@@ -1310,9 +1551,15 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
               <Button
                 type="submit"
                 size="sm"
+                disabled={isSavingDestinatario}
                 className="text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
               >
-                {editingDest ? 'Salvar Alterações' : 'Cadastrar Destinatário'}
+                {isSavingDestinatario ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    Salvando...
+                  </span>
+                ) : editingDest ? 'Salvar Alterações' : 'Cadastrar Destinatário'}
               </Button>
             </DialogFooter>
           </form>
@@ -1591,6 +1838,108 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
         </DialogContent>
       </Dialog>
 
+      <Dialog
+        open={isBulkTransModalOpen}
+        onOpenChange={(open) => {
+          if (!isSavingBulkTrans) setIsBulkTransModalOpen(open)
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-6xl max-h-[90vh] overflow-hidden">
+          <DialogHeader>
+            <DialogTitle>Cadastro em massa de transbordos</DialogTitle>
+            <DialogDescription className="text-xs">
+              Preencha a grade ou cole linhas copiadas de uma planilha. Nome é obrigatório; CNPJ é opcional.
+              Colunas: Nome, CNPJ, Cidade, UF, Operadora, Aliases e Observações. Nome ou CNPJ já cadastrado será atualizado.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="min-w-0 space-y-3 overflow-hidden">
+            <div className="max-h-[55vh] max-w-full overflow-auto rounded-md border border-zinc-200 dark:border-zinc-800">
+              <table className="w-full min-w-[1100px] border-collapse text-xs">
+                <thead className="sticky top-0 bg-zinc-100 dark:bg-zinc-800">
+                  <tr className="text-left">
+                    <th className="w-12 p-2 text-center font-semibold">Linha</th>
+                    <th className="p-2 font-semibold">Transbordo *</th>
+                    <th className="p-2 font-semibold">CNPJ</th>
+                    <th className="p-2 font-semibold">Cidade</th>
+                    <th className="p-2 font-semibold">UF</th>
+                    <th className="p-2 font-semibold">Operadora</th>
+                    <th className="p-2 font-semibold">Aliases (separados por vírgula)</th>
+                    <th className="p-2 font-semibold">Observações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bulkTransRows.map((row, rowIndex) => (
+                    <tr key={rowIndex} className="border-t border-zinc-200 dark:border-zinc-800">
+                      <td className="w-12 p-1.5 text-center font-mono text-zinc-500">{rowIndex + 1}</td>
+                      {(['nome', 'cnpj', 'cidade', 'uf', 'operadora', 'aliases', 'observacoes'] as const).map((column, columnIndex) => (
+                        <td key={column} className="p-1.5">
+                          <Input
+                            value={row[column]}
+                            onChange={(event) => updateBulkTransCell(rowIndex, column, event.target.value)}
+                            onPaste={(event) => handleBulkTransPaste(event, rowIndex, columnIndex)}
+                            placeholder={
+                              column === 'nome' ? 'Nome do transbordo' :
+                              column === 'cnpj' ? '00.000.000/0001-00' :
+                              column === 'cidade' ? 'Cidade' :
+                              column === 'uf' ? 'UF' :
+                              column === 'operadora' ? 'RUMO, VLI ou OUTRA' :
+                              column === 'aliases' ? 'Nome alternativo, sigla' :
+                              'Observações'
+                            }
+                            className={`h-8 text-xs ${column === 'cnpj' ? 'font-mono' : ''}`}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {bulkTransError && (
+              <div
+                role="alert"
+                className="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200"
+              >
+                {bulkTransError}
+              </div>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setBulkTransRows((rows) => [
+                ...rows,
+                { nome: '', cnpj: '', cidade: '', uf: '', operadora: '', aliases: '', observacoes: '', line: 0 },
+              ])}
+              className="text-xs"
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" /> Adicionar linha
+            </Button>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsBulkTransModalOpen(false)}
+              disabled={isSavingBulkTrans}
+              className="text-xs"
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={handleBulkSaveTransbordos}
+              disabled={isSavingBulkTrans}
+              className="text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
+            >
+              {isSavingBulkTrans ? 'Salvando...' : 'Validar e salvar lista'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* MODAL 2: CADASTRO / EDIÇÃO DE TRANSBORDO */}
       <Dialog open={isTransModalOpen} onOpenChange={setIsTransModalOpen}>
         <DialogContent className="max-w-lg">
@@ -1600,7 +1949,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
               {editingTrans ? 'Editar Transbordo' : 'Cadastrar Novo Transbordo'}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Cadastre o nome do pátio, pátio rodoferroviário ou armazém de transbordo para identificação automática em dados adicionais e relatórios.
+              O cadastro só será confirmado depois que o transbordo for gravado no Firebase.
             </DialogDescription>
           </DialogHeader>
 
@@ -1684,7 +2033,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 className="text-xs"
               />
               <span className="text-[10px] text-zinc-400">
-                Se algum destes termos aparecer no campo &quot;Informações Complementares&quot;, o transbordo será preenchido automaticamente.
+                Os aliases são apenas informativos. A identificação automática da nota exige o CNPJ cadastrado.
               </span>
             </div>
 
@@ -1707,6 +2056,7 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 size="sm"
                 onClick={() => setIsTransModalOpen(false)}
                 className="text-xs"
+                disabled={isSavingTransbordo}
               >
                 Cancelar
               </Button>
@@ -1714,8 +2064,9 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                 type="submit"
                 size="sm"
                 className="text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white"
+                disabled={isSavingTransbordo}
               >
-                {editingTrans ? 'Salvar Alterações' : 'Cadastrar Transbordo'}
+                {isSavingTransbordo ? 'Salvando no Firebase...' : editingTrans ? 'Salvar Alterações' : 'Cadastrar Transbordo'}
               </Button>
             </DialogFooter>
           </form>

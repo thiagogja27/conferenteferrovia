@@ -9,6 +9,7 @@ import {
   getDestinatarioNomenclatureByCnpj,
   getRemetenteNomenclatureByCnpj,
   subscribeCadastrosChanges,
+  resolveDestinatarioCadastro,
 } from '@/lib/cadastros-logisticos-service'
 import {
   PieChart,
@@ -46,14 +47,32 @@ import {
   Scale,
   Sparkles,
   Layers,
+  Split,
 } from 'lucide-react'
 import * as XLSX from 'xlsx'
 import { verifyChaveCNPJ, parseNFE, type NFEData } from '@/lib/nfe-parser'
+import { parseDanfeText } from '@/lib/pdf-text-parser'
+import {
+  extractFolderName,
+  extractVagoesFromDocument,
+  getPastaVagaoKey,
+  getVagaoNumeralKey,
+} from '@/lib/vagao-utils'
+import {
+  detectFerroviaByPlate,
+  detectFerroviaByText,
+  findDesmembreWagons,
+  type FerroviaComposicao,
+  type FerroviaDetectada,
+} from '@/lib/desmembre-utils'
+import { resolveNoteRecipient } from '@/lib/note-recipient'
 import {
   sanitizeDestinatarioNome,
   formatCNPJ,
   extractCNPJFilial,
   isCarrierCnpj,
+  isInvalidRecipientName,
+  isDestinatarioSemCadastroLabel,
 } from '@/lib/destinatario-utils'
 
 export interface ChaveDestinatarioItem {
@@ -78,12 +97,21 @@ export interface ChaveDestinatarioItem {
   statusDetails: string
   matchesEmitente: boolean
   matchesDestinatario: boolean
-  rawFile: any
+  pasta: string
+  pastaVagao: string
+  vagaoKey: string
+  recipienteCnpj: string
+  recipienteNome: string
+  recipienteLabel: string
+  ferrovia: FerroviaDetectada
+  desmembre: boolean
+  desmembreFerrovia: FerroviaDetectada
 }
 
 interface ChaveDestinatarioDashboardProps {
   files: any[]
-  onSelectFile?: (file: any) => void
+  compositionName?: string
+  railway?: FerroviaComposicao
 }
 
 const STATUS_COLORS = {
@@ -92,11 +120,9 @@ const STATUS_COLORS = {
   'NÃO INFORMADO': '#f59e0b', // Âmbar
 }
 
-export function ChaveDestinatarioDashboard({
-  files,
-  onSelectFile,
-}: ChaveDestinatarioDashboardProps) {
+export function ChaveDestinatarioDashboard({ files, compositionName, railway = '' }: ChaveDestinatarioDashboardProps) {
   const [filterStatus, setFilterStatus] = useState<'TODOS' | 'DIVERGENTES' | 'IGUAIS' | 'NÃO INFORMADO'>('TODOS')
+  const [onlyDesmembres, setOnlyDesmembres] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [selectedDestinatario, setSelectedDestinatario] = useState<string>('TODOS')
   const [selectedEmitente, setSelectedEmitente] = useState<string>('TODOS')
@@ -117,7 +143,7 @@ export function ChaveDestinatarioDashboard({
   const items: ChaveDestinatarioItem[] = useMemo(() => {
     if (!files || files.length === 0) return []
 
-    return files.map((f, index) => {
+    const baseItems: ChaveDestinatarioItem[] = files.map((f, index) => {
       let nfe: NFEData | null = f.nfeData || null
       const parsed = f.parsedData
       const rawXml = f.xmlContent || f.xmlGerado || ''
@@ -134,6 +160,26 @@ export function ChaveDestinatarioDashboard({
       const serie = nfe?.serie || parsed?.serie || '1'
       const chave = (nfe?.chaveAcesso || parsed?.chave || '').replace(/\D/g, '')
       const dataEmissao = nfe?.dataEmissao || parsed?.dhEmi || 'Não informada'
+      const hasValidDestCnpj = (value?: string | null) => {
+        const digits = (value || '').replace(/\D/g, '')
+        return digits.length === 11 || digits.length === 14
+      }
+      const hasValidDestName = (value?: string | null) => Boolean(value && !isInvalidRecipientName(value))
+      const sourceText = f.rawSnippet || parsed?.rawSnippet || ''
+      let recoveredParsed: ReturnType<typeof parseDanfeText>['data'] | null = null
+
+      if (
+        sourceText &&
+        chave.length === 44 &&
+        (!hasValidDestCnpj(nfe?.destinatario?.cpfCnpj) && !hasValidDestCnpj(parsed?.destCNPJ) ||
+          !hasValidDestName(nfe?.destinatario?.nome) && !hasValidDestName(parsed?.destNome))
+      ) {
+        try {
+          recoveredParsed = parseDanfeText(sourceText, f.fileName || '', chave).data
+        } catch {
+          recoveredParsed = null
+        }
+      }
 
       // Emitente
       let emitNome = 'Não informado'
@@ -147,13 +193,14 @@ export function ChaveDestinatarioDashboard({
 
       // Destinatário
       const rawDestNome =
-        nfe?.destinatario?.nome && nfe.destinatario.nome !== 'DESTINATÁRIO NÃO IDENTIFICADO'
-          ? nfe.destinatario.nome
-          : parsed?.destNome && parsed.destNome !== 'DESTINATÁRIO NÃO IDENTIFICADO'
-          ? parsed.destNome
-          : ''
+        [recoveredParsed?.destNome, nfe?.destinatario?.nome, parsed?.destNome].find(
+          (name) => name && (!isInvalidRecipientName(name) || isDestinatarioSemCadastroLabel(name)),
+        ) || ''
 
-      let rawDestCnpj = (nfe?.destinatario?.cpfCnpj || parsed?.destCNPJ || '').replace(/\D/g, '')
+      let rawDestCnpj =
+        [recoveredParsed?.destCNPJ, nfe?.destinatario?.cpfCnpj, parsed?.destCNPJ]
+          .map((value) => (value || '').replace(/\D/g, ''))
+          .find((value) => value.length === 11 || value.length === 14) || ''
 
       // Se o CNPJ pertencer a transportadora cadastrada (ex: 10.991.380 Liderança ou 02.387.241 Rumo), NÃO é destinatário!
       if (isCarrierCnpj(rawDestCnpj)) {
@@ -165,11 +212,38 @@ export function ChaveDestinatarioDashboard({
       }
 
       const infCpl = `${nfe?.informacoesComplementares || ''} ${parsed?.infCpl || ''} ${rawXml} ${f.rawSnippet || ''}`
-      let destNome = sanitizeDestinatarioNome(rawDestNome, rawDestCnpj, infCpl)
+      let destNome = sanitizeDestinatarioNome(rawDestNome, rawDestCnpj, infCpl, emitNome, rawEmitCnpj)
 
       // Se ainda contiver cabeçalho de volume, limpa
       if (/QUANTIDADE.*(?:ESP[EÉ]CIE|PESO|MARCA|N[UÚ]MERO)|PESO\s+BRUTO/i.test(destNome)) {
-        destNome = 'Não informado'
+        destNome = emitNome && emitNome !== 'Não informado' ? emitNome.toUpperCase() : 'Não informado'
+      }
+
+      const cadastroPorCnpj = rawDestCnpj
+        ? resolveDestinatarioCadastro(undefined, rawDestCnpj)
+        : null
+      if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' || isDestinatarioSemCadastroLabel(destNome)) && rawDestCnpj) {
+        if (cadastroPorCnpj?.nome) destNome = cadastroPorCnpj.nome
+      }
+
+      // Identidade do destinatário para detecção de desmembre: usa exatamente a mesma
+      // resolução do Dashboard principal (nome + CNPJ resolvidos pelos cadastros), para que
+      // a detecção enxergue os mesmos destinatários que o agrupamento "Notas por Destinatário".
+      const recipienteDashboard = resolveNoteRecipient(f, nfe)
+      const recipienteCnpj = recipienteDashboard.destIdentificado
+        ? recipienteDashboard.destCNPJDigits
+        : ''
+      const recipienteNome = recipienteDashboard.destIdentificado
+        ? recipienteDashboard.destNomeNormalizado
+        : ''
+      const recipienteLabel = recipienteDashboard.destIdentificado
+        ? `${recipienteDashboard.destNome}${
+            recipienteDashboard.destCNPJ ? ` (${recipienteDashboard.destCNPJ})` : ''
+          }`
+        : ''
+
+      if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && emitNome && emitNome !== 'Não informado') {
+        destNome = emitNome.toUpperCase()
       }
 
       const destCNPJFormatted = formatCNPJ(rawDestCnpj)
@@ -210,6 +284,36 @@ export function ChaveDestinatarioDashboard({
             })}`
           : '-'
 
+      // Pasta do arquivo = placa do vagão (ex.: "HFE0604046", "HTT 3514102", "0619604").
+      // Sempre que houver pasta, todas as notas dela ficam no mesmo grupo (mesmo que o nome
+      // da pasta não siga exatamente o padrão de placa).
+      const folderName = extractFolderName(f) || ''
+      let vagaoKey = ''
+      let pastaVagao = folderName
+      if (folderName) {
+        vagaoKey = getPastaVagaoKey(folderName)
+      } else {
+        // Sem pasta: tenta identificar o vagão no próprio documento
+        const vagoesDoc = extractVagoesFromDocument({
+          text: sourceText,
+          xmlContent: rawXml,
+          rawSnippet: f.rawSnippet || '',
+          placa: folderName,
+          infCpl,
+        })
+        if (vagoesDoc.length > 0) {
+          const docWagon = vagoesDoc[0]
+          vagaoKey = getVagaoNumeralKey(docWagon.numero || docWagon.identificador)
+          pastaVagao = docWagon.identificador || folderName
+        }
+      }
+
+      const ferrovia: 'VLI' | 'RUMO' | 'OUTRA' =
+        detectFerroviaByPlate(folderName) ||
+        detectFerroviaByPlate(pastaVagao) ||
+        detectFerroviaByText(`${infCpl} ${emitNome} ${destNome} ${folderName}`) ||
+        'OUTRA'
+
       const id = `${chave ? `${chave}_` : ''}${f.fileName || 'file'}_${index}`
 
       return {
@@ -234,10 +338,30 @@ export function ChaveDestinatarioDashboard({
         statusDetails: vCNPJ.details,
         matchesEmitente: vCNPJ.matchesEmitente,
         matchesDestinatario: vCNPJ.matchesDestinatario,
-        rawFile: f,
+        pasta: folderName,
+        pastaVagao,
+        vagaoKey,
+        recipienteCnpj,
+        recipienteNome,
+        recipienteLabel,
+        ferrovia: ferrovia as FerroviaDetectada,
+        desmembre: false,
+        desmembreFerrovia: 'OUTRA' as FerroviaDetectada,
       }
     })
-  }, [files, cadastrosVersion])
+
+    // Desmembre: mesma pasta/placa de vagão contendo destinatários diferentes
+    // (mesma regra do Resumo VLI — CNPJs de destino distintos por vagão — aplicada a Rumo e VLI).
+    const desmembrePorVagao = findDesmembreWagons(baseItems, railway)
+    if (desmembrePorVagao.size === 0) return baseItems
+
+    return baseItems.map((item) => {
+      if (!item.vagaoKey) return item
+      const ferroviaDesmembre = desmembrePorVagao.get(item.vagaoKey)
+      if (!ferroviaDesmembre) return item
+      return { ...item, desmembre: true, desmembreFerrovia: ferroviaDesmembre }
+    })
+  }, [files, cadastrosVersion, railway])
 
   // Métricas agregadas
   const stats = useMemo(() => {
@@ -311,6 +435,49 @@ export function ChaveDestinatarioDashboard({
         : []),
     ].filter((d) => d.value > 0)
 
+    // Desmembres: pastas (nome da pasta = placa do vagão) com mais de um destinatário distinto
+    const desmembreItemsAll = items.filter((i) => i.desmembre)
+    const desmembreGrupos: Record<
+      FerroviaDetectada,
+      Map<string, { pasta: string; destinatarios: Set<string>; notas: number }>
+    > = {
+      VLI: new Map(),
+      RUMO: new Map(),
+      OUTRA: new Map(),
+    }
+    desmembreItemsAll.forEach((item) => {
+      if (!item.vagaoKey) return
+      const pastaLabel = (item.pasta || item.pastaVagao || item.vagaoKey).trim()
+      if (!pastaLabel) return
+      const grupos = desmembreGrupos[item.desmembreFerrovia]
+      const grupo = grupos.get(item.vagaoKey) || {
+        pasta: pastaLabel,
+        destinatarios: new Set<string>(),
+        notas: 0,
+      }
+      grupo.notas += 1
+      grupo.destinatarios.add(item.recipienteLabel || 'Sem destinatário identificado')
+      grupos.set(item.vagaoKey, grupo)
+    })
+    const desmembreDetalhes = (['VLI', 'RUMO', 'OUTRA'] as FerroviaDetectada[]).flatMap((ferrovia) =>
+      Array.from(desmembreGrupos[ferrovia].values()).map((grupo) => ({
+        pasta: grupo.pasta,
+        ferrovia,
+        notas: grupo.notas,
+        destinatarios: Array.from(grupo.destinatarios),
+      }))
+    )
+    const desmembres = {
+      total: desmembreDetalhes.length,
+      vli: desmembreGrupos.VLI.size,
+      rumo: desmembreGrupos.RUMO.size,
+      outra: desmembreGrupos.OUTRA.size,
+      notas: desmembreItemsAll.length,
+      placasVli: Array.from(desmembreGrupos.VLI.values()).map((grupo) => grupo.pasta),
+      placasRumo: Array.from(desmembreGrupos.RUMO.values()).map((grupo) => grupo.pasta),
+      detalhes: desmembreDetalhes,
+    }
+
     return {
       total,
       divergentes,
@@ -325,6 +492,7 @@ export function ChaveDestinatarioDashboard({
       destChartData,
       emitChartData,
       donutData,
+      desmembres,
     }
   }, [items])
 
@@ -349,6 +517,10 @@ export function ChaveDestinatarioDashboard({
         if (filterStatus !== 'TODOS' && item.confronto !== filterStatus) {
           return false
         }
+        // Filtro somente desmembres
+        if (onlyDesmembres && !item.desmembre) {
+          return false
+        }
         // Filtro por destinatário selecionado
         if (selectedDestinatario !== 'TODOS' && item.destNome !== selectedDestinatario) {
           return false
@@ -367,6 +539,7 @@ export function ChaveDestinatarioDashboard({
           const matchCnpjChave = item.chaveCnpjRaw.includes(s) || item.chaveCnpjFormatted.toLowerCase().includes(s)
           const matchCnpjDest = item.destCNPJ.includes(s) || item.destCNPJFormatted.toLowerCase().includes(s)
           const matchCnpjEmit = item.emitCNPJ.includes(s) || item.emitCNPJFormatted.toLowerCase().includes(s)
+          const matchPasta = item.pasta.toLowerCase().includes(s) || item.pastaVagao.toLowerCase().includes(s)
           return (
             matchChave ||
             matchNum ||
@@ -374,7 +547,8 @@ export function ChaveDestinatarioDashboard({
             matchEmit ||
             matchCnpjChave ||
             matchCnpjDest ||
-            matchCnpjEmit
+            matchCnpjEmit ||
+            matchPasta
           )
         }
         return true
@@ -392,7 +566,7 @@ export function ChaveDestinatarioDashboard({
         }
         return sortOrder === 'asc' ? comp : -comp
       })
-  }, [items, filterStatus, selectedDestinatario, selectedEmitente, searchTerm, sortBy, sortOrder])
+  }, [items, filterStatus, onlyDesmembres, selectedDestinatario, selectedEmitente, searchTerm, sortBy, sortOrder])
 
   // Ações de cópia
   const handleCopyKey = (chave: string) => {
@@ -428,30 +602,48 @@ export function ChaveDestinatarioDashboard({
   const handleExportExcel = () => {
     if (items.length === 0) return
 
-    const rows = filteredItems.map((item) => ({
-      Status:
-        item.confronto === 'DIVERGENTES'
-          ? 'DIVERGENTE (Chave ≠ Destinatário)'
-          : item.confronto === 'IGUAIS'
-          ? 'CONFORME (Chave = Destinatário)'
-          : 'NÃO INFORMADO',
-      'Número NF': item.numero,
-      Série: item.serie,
-      'Data Emissão': item.dataEmissao,
-      'Valor Total (R$)': item.valorTotal,
-      'Chave de Acesso (44 dígitos)': item.chave,
-      'CNPJ na Chave': item.chaveCnpjFormatted,
-      'CNPJ Destinatário': item.destCNPJFormatted || 'Não Informado',
-      'Destinatário (Razão Social)': item.destNome,
-      Nomenclatura: getDestinatarioNomenclatureByCnpj(item.destCNPJ) || '-',
-      'Nomenclatura Remetente': getRemetenteNomenclatureByCnpj(item.emitCNPJ) || '-',
-      Contrato: getDestinatarioContractByCnpj(item.destCNPJ) || '-',
-      'CNPJ Emitente': item.emitCNPJFormatted || 'Não Informado',
-      'Emitente (Razão Social)': item.emitNome,
-      'Chave Pertence ao Emitente?': item.matchesEmitente ? 'SIM' : 'NÃO',
-      'Diagnóstico / Detalhes': item.statusDetails,
-      Arquivo: item.fileName,
-    }))
+    const rows = filteredItems.map((item) => {
+      let finalDestNome = item.destNome
+      if (!finalDestNome || finalDestNome === 'Não informado' || finalDestNome === 'DESTINATÁRIO NÃO IDENTIFICADO') {
+        if (item.destCNPJ) {
+          const cad = resolveDestinatarioCadastro(undefined, item.destCNPJ)
+          if (cad?.nome) finalDestNome = cad.nome
+        }
+      }
+      if ((!finalDestNome || finalDestNome === 'Não informado' || finalDestNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && item.emitNome && item.emitNome !== 'Não informado') {
+        finalDestNome = item.emitNome.toUpperCase()
+      }
+
+      return {
+        Status:
+          item.confronto === 'DIVERGENTES'
+            ? 'DIVERGENTE (Chave ≠ Destinatário)'
+            : item.confronto === 'IGUAIS'
+            ? 'CONFORME (Chave = Destinatário)'
+            : 'NÃO INFORMADO',
+        'Número NF': item.numero,
+        Série: item.serie,
+        'Data Emissão': item.dataEmissao,
+        'Valor Total (R$)': item.valorTotal,
+        'Chave de Acesso (44 dígitos)': item.chave,
+        'CNPJ na Chave': item.chaveCnpjFormatted,
+        'CNPJ Destinatário': item.destCNPJFormatted || 'Não Informado',
+        'Destinatário (Razão Social)': finalDestNome && finalDestNome !== 'Não informado' ? finalDestNome : (item.destNome || 'Não Informado'),
+        Nomenclatura: getDestinatarioNomenclatureByCnpj(item.destCNPJ) || '-',
+        'Nomenclatura Remetente': getRemetenteNomenclatureByCnpj(item.emitCNPJ) || '-',
+        Contrato: getDestinatarioContractByCnpj(item.destCNPJ) || '-',
+        'CNPJ Emitente': item.emitCNPJFormatted || 'Não Informado',
+        'Emitente (Razão Social)': item.emitNome,
+        'Chave Pertence ao Emitente?': item.matchesEmitente ? 'SIM' : 'NÃO',
+        'Diagnóstico / Detalhes': item.statusDetails,
+        'Pasta / Placa do Vagão': item.pastaVagao || item.pasta || '-',
+        Desmembre: item.desmembre
+          ? `SIM (${item.desmembreFerrovia === 'OUTRA' ? 'Ferrovia não identificada' : item.desmembreFerrovia})`
+          : 'NÃO',
+        Ferrovia: item.ferrovia === 'OUTRA' ? '-' : item.ferrovia,
+        Arquivo: item.fileName,
+      }
+    })
 
     const wb = XLSX.utils.book_new()
     const ws = XLSX.utils.json_to_sheet(rows)
@@ -474,6 +666,9 @@ export function ChaveDestinatarioDashboard({
       { wch: 35 }, // Emitente
       { wch: 25 }, // Pertence Emitente?
       { wch: 50 }, // Diagnóstico
+      { wch: 24 }, // Pasta / Placa do Vagão
+      { wch: 28 }, // Desmembre
+      { wch: 10 }, // Ferrovia
       { wch: 30 }, // Arquivo
     ]
 
@@ -502,6 +697,25 @@ export function ChaveDestinatarioDashboard({
         Quantidade: `${stats.pctConformes.toFixed(1)}%`,
         'Valor (R$)': '-',
       },
+      {
+        Métrica: 'Vagões com Desmembre (VLI)',
+        Quantidade: stats.desmembres.vli,
+        'Valor (R$)': '-',
+      },
+      {
+        Métrica: 'Vagões com Desmembre (Rumo)',
+        Quantidade: stats.desmembres.rumo,
+        'Valor (R$)': '-',
+      },
+      ...(stats.desmembres.outra > 0
+        ? [
+            {
+              Métrica: 'Vagões com Desmembre (Ferrovia não identificada)',
+              Quantidade: stats.desmembres.outra,
+              'Valor (R$)': '-',
+            },
+          ]
+        : []),
     ]
     const wsResumo = XLSX.utils.json_to_sheet(resumoData)
     XLSX.utils.book_append_sheet(wb, wsResumo, 'Resumo_Auditoria')
@@ -514,27 +728,7 @@ export function ChaveDestinatarioDashboard({
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho do Dashboard */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-zinc-900 via-indigo-950 to-zinc-900 text-white shadow-lg border border-indigo-900/40">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="p-2 rounded-xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300">
-              <Scale className="h-6 w-6" />
-            </div>
-            <h2 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-              Divergência: Chave vs Destinatário
-            </h2>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
-              Auditoria Fiscal e Logística
-            </span>
-          </div>
-          <p className="text-xs text-zinc-300 max-w-2xl leading-relaxed">
-            Confronto analítico entre o CNPJ embutido na Chave de Acesso (44 dígitos, posições 7 a 20)
-            e o CNPJ do Destinatário da nota fiscal, apresentando com precisão as notas conformes e divergentes.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+      <div className="flex items-center justify-end gap-2 flex-wrap sm:flex-nowrap">
           <Button
             type="button"
             size="sm"
@@ -558,7 +752,6 @@ export function ChaveDestinatarioDashboard({
               Copiar Chaves Divergentes
             </Button>
           )}
-        </div>
       </div>
 
       {/* Alerta de Cópia em Lote */}
@@ -570,7 +763,7 @@ export function ChaveDestinatarioDashboard({
       )}
 
       {/* Cards de Métricas Principais (KPIs Interativos) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {/* Card 1: Total de Notas */}
         <Card
           className={`cursor-pointer transition-all hover:border-indigo-400 dark:hover:border-indigo-700 ${
@@ -588,6 +781,11 @@ export function ChaveDestinatarioDashboard({
             <div className="text-2xl font-extrabold text-zinc-900 dark:text-zinc-50">
               {stats.total}
             </div>
+            {compositionName?.trim() && (
+              <p className="mt-1 truncate text-xs text-indigo-700 dark:text-indigo-300" title={compositionName}>
+                Composição: <span className="font-semibold">{compositionName}</span>
+              </p>
+            )}
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 flex items-center justify-between">
               <span>{stats.valorTotal > 0 ? `R$ ${stats.valorTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : '100% dos documentos'}</span>
               <span className="text-indigo-600 dark:text-indigo-400 font-bold">Ver todas</span>
@@ -661,7 +859,43 @@ export function ChaveDestinatarioDashboard({
           </CardContent>
         </Card>
 
-        {/* Card 4: Índice de Conformidade */}
+        {/* Card 4: Destinatário não informado */}
+        <Card
+          className={`cursor-pointer transition-all hover:border-amber-400 dark:hover:border-amber-700 bg-amber-50/20 dark:bg-amber-950/10 ${
+            filterStatus === 'NÃO INFORMADO' ? 'ring-2 ring-amber-500 shadow-md' : 'shadow-xs'
+          }`}
+          onClick={() => setFilterStatus('NÃO INFORMADO')}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              setFilterStatus('NÃO INFORMADO')
+            }
+          }}
+          aria-label={`Filtrar notas com destinatário não informado: ${stats.naoInformados.length}`}
+        >
+          <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
+            <CardTitle className="text-xs font-semibold text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
+              Destinatário Não Informado
+            </CardTitle>
+            <div className="p-1 rounded-full bg-amber-100 dark:bg-amber-900/60 text-amber-600 dark:text-amber-400">
+              <HelpCircle className="h-4 w-4" aria-hidden="true" />
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 flex items-baseline gap-2">
+              <span>{stats.naoInformados.length}</span>
+              <span className="text-xs font-semibold text-amber-600/80">({stats.pctNaoInformados.toFixed(1)}%)</span>
+            </div>
+            <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-1 flex items-center justify-between">
+              <span>Sem CNPJ ou dados do destinatário</span>
+              <span className="font-bold underline">Filtrar</span>
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Card 5: Índice de Conformidade */}
         <Card className="shadow-xs">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
@@ -697,6 +931,7 @@ export function ChaveDestinatarioDashboard({
             </p>
           </CardContent>
         </Card>
+
       </div>
 
       {/* Gráficos em Grid */}
@@ -938,6 +1173,23 @@ export function ChaveDestinatarioDashboard({
                   Sem CNPJ ({stats.naoInformados.length})
                 </Button>
               )}
+
+              {stats.desmembres.total > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={onlyDesmembres ? 'default' : 'outline'}
+                  onClick={() => setOnlyDesmembres((prev) => !prev)}
+                  className={`text-xs h-8 cursor-pointer flex items-center gap-1.5 ${
+                    onlyDesmembres
+                      ? 'bg-sky-600 hover:bg-sky-700 text-white font-bold'
+                      : 'text-sky-700 dark:text-sky-400 border-sky-200 dark:border-sky-800'
+                  }`}
+                >
+                  <Split className="h-3.5 w-3.5" />
+                  Desmembres ({stats.desmembres.total})
+                </Button>
+              )}
             </div>
 
             {/* Ordenação */}
@@ -1027,11 +1279,12 @@ export function ChaveDestinatarioDashboard({
           <span>
             Exibindo <strong>{filteredItems.length}</strong> de <strong>{items.length}</strong> nota(s) fiscal(is)
           </span>
-          {(searchTerm || filterStatus !== 'TODOS' || selectedDestinatario !== 'TODOS' || selectedEmitente !== 'TODOS') && (
+          {(searchTerm || filterStatus !== 'TODOS' || onlyDesmembres || selectedDestinatario !== 'TODOS' || selectedEmitente !== 'TODOS') && (
             <button
               type="button"
               onClick={() => {
                 setFilterStatus('TODOS')
+                setOnlyDesmembres(false)
                 setSearchTerm('')
                 setSelectedDestinatario('TODOS')
                 setSelectedEmitente('TODOS')
@@ -1095,6 +1348,24 @@ export function ChaveDestinatarioDashboard({
                         </span>
                       )}
 
+                      {item.desmembre && (
+                        <>
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300 border border-sky-300 dark:border-sky-800 shadow-2xs"
+                            title={`Pasta ${item.pasta || item.pastaVagao} com destinatários diferentes (desmembre)`}
+                          >
+                            <Split className="h-3.5 w-3.5 shrink-0" />
+                            {`DESMEMBRE${item.desmembreFerrovia !== 'OUTRA' ? ` · ${item.desmembreFerrovia}` : ''}`}
+                          </span>
+                          <span
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-white text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-800"
+                            title="Pasta onde o desmembre foi encontrado"
+                          >
+                            Pasta: {item.pasta || item.pastaVagao || 'não informada'}
+                          </span>
+                        </>
+                      )}
+
                       <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
                         NF-e Nº {item.numero}
                       </span>
@@ -1105,6 +1376,17 @@ export function ChaveDestinatarioDashboard({
                       <span className="text-[11px] text-zinc-500">
                         Emissão: {item.dataEmissao}
                       </span>
+                      {item.pastaVagao && (!item.desmembre || item.pastaVagao !== item.pasta) && (
+                        <>
+                          <span className="text-[11px] text-zinc-400">•</span>
+                          <span
+                            className="text-[11px] text-zinc-500 font-mono"
+                            title={item.pasta ? `Pasta: ${item.pasta}` : undefined}
+                          >
+                            Placa: {item.pastaVagao}
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3">
@@ -1275,19 +1557,6 @@ export function ChaveDestinatarioDashboard({
                         </div>
                       </div>
 
-                      {onSelectFile && (
-                        <div className="pt-1 flex justify-end">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => onSelectFile(item.rawFile)}
-                            className="text-xs h-7 text-indigo-600 dark:text-indigo-400 cursor-pointer"
-                          >
-                            Abrir Nota na Lista Principal
-                          </Button>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>

@@ -1,5 +1,5 @@
-import { matchTransbordoFromText } from './cadastros-logisticos-service'
-import { getExplicitGuarujaTerminalCode, isUltrafertil } from './terminal-utils'
+import { resolveCustomTransbordoByCnpjInText } from './cadastros-logisticos-service'
+import { getExplicitGuarujaTerminalCode, isUltrafertil, extractTerminalFromDeliveryRule } from './terminal-utils'
 
 export interface CNPJVerificationResult {
   chaveCnpj: string
@@ -34,6 +34,8 @@ export interface NFEData {
   // Campos extraídos das informações complementares
   terminalEntrega: string
   transbordo: string
+  transbordoCnpj?: string
+  transbordoFromDcl?: boolean
   retirada: string
   tipoProduto: "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO"
   // Emitente
@@ -134,9 +136,19 @@ export interface NFEData {
   informacoesFisco: string
 }
 
+function getElementsByLocalName(context: Document | Element, tagName: string): Element[] {
+  const expectedName = tagName.toLowerCase()
+  const exactMatches = Array.from(context.getElementsByTagName(tagName))
+  if (exactMatches.length > 0) return exactMatches
+
+  return Array.from(context.getElementsByTagName("*")).filter((element) =>
+    (element.localName || element.tagName.split(":").pop() || "").toLowerCase() === expectedName
+  )
+}
+
 function getTextContent(doc: Document, tagName: string, parent?: Element): string {
   const context = parent || doc
-  const elements = context.getElementsByTagName(tagName)
+  const elements = getElementsByLocalName(context, tagName)
   if (elements.length > 0 && elements[0].textContent) {
     return elements[0].textContent.trim()
   }
@@ -163,9 +175,9 @@ export function parseNFE(xmlString: string): NFEData {
   const doc = parser.parseFromString(xmlString, "text/xml")
 
   // Detectar tipo de documento
-  const isNFe = doc.getElementsByTagName("NFe").length > 0 || doc.getElementsByTagName("nfeProc").length > 0
+  const isNFe = getElementsByLocalName(doc, "NFe").length > 0 || getElementsByLocalName(doc, "nfeProc").length > 0
   const isNFSe =
-    doc.getElementsByTagName("CompNfse").length > 0 || doc.getElementsByTagName("Nfse").length > 0
+    getElementsByLocalName(doc, "CompNfse").length > 0 || getElementsByLocalName(doc, "Nfse").length > 0
 
   const tipo = isNFe ? "NFe" : isNFSe ? "NFSe" : "Desconhecido"
 
@@ -180,32 +192,32 @@ export function parseNFE(xmlString: string): NFEData {
 
 function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFEData {
   // Identificação
-  const ide = doc.getElementsByTagName("ide")[0]
-  const emit = doc.getElementsByTagName("emit")[0]
-  const dest = doc.getElementsByTagName("dest")[0]
-  const total = doc.getElementsByTagName("total")[0]
-  const transp = doc.getElementsByTagName("transp")[0]
-  const cobr = doc.getElementsByTagName("cobr")[0]
-  const infAdic = doc.getElementsByTagName("infAdic")[0]
-  const protNFe = doc.getElementsByTagName("protNFe")[0]
+  const ide = getElementsByLocalName(doc, "ide")[0]
+  const emit = getElementsByLocalName(doc, "emit")[0]
+  const dest = getElementsByLocalName(doc, "dest")[0]
+  const total = getElementsByLocalName(doc, "total")[0]
+  const transp = getElementsByLocalName(doc, "transp")[0]
+  const cobr = getElementsByLocalName(doc, "cobr")[0]
+  const infAdic = getElementsByLocalName(doc, "infAdic")[0]
+  const protNFe = getElementsByLocalName(doc, "protNFe")[0]
 
   // Parse itens
-  const dets = doc.getElementsByTagName("det")
+  const dets = getElementsByLocalName(doc, "det")
   const itens: NFEData["itens"] = []
 
   for (let i = 0; i < dets.length; i++) {
     const det = dets[i]
-    const prod = det.getElementsByTagName("prod")[0]
-    const imposto = det.getElementsByTagName("imposto")[0]
-    const icms = imposto?.getElementsByTagName("ICMS")[0]
-    const ipi = imposto?.getElementsByTagName("IPI")[0]
+    const prod = getElementsByLocalName(det, "prod")[0]
+    const imposto = getElementsByLocalName(det, "imposto")[0]
+    const icms = imposto ? getElementsByLocalName(imposto, "ICMS")[0] : undefined
+    const ipi = imposto ? getElementsByLocalName(imposto, "IPI")[0] : undefined
     
     // Encontrar o elemento ICMS específico (ICMS00, ICMS10, etc)
     let icmsElement: Element | undefined
     if (icms) {
       const icmsTypes = ["ICMS00", "ICMS10", "ICMS20", "ICMS30", "ICMS40", "ICMS41", "ICMS50", "ICMS51", "ICMS60", "ICMS70", "ICMS90", "ICMSSN101", "ICMSSN102", "ICMSSN201", "ICMSSN202", "ICMSSN500", "ICMSSN900"]
       for (const icmsType of icmsTypes) {
-        const found = icms.getElementsByTagName(icmsType)[0]
+        const found = getElementsByLocalName(icms, icmsType)[0]
         if (found) {
           icmsElement = found
           break
@@ -216,7 +228,7 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     // Encontrar IPITrib
     let ipiElement: Element | undefined
     if (ipi) {
-      ipiElement = ipi.getElementsByTagName("IPITrib")[0]
+      ipiElement = getElementsByLocalName(ipi, "IPITrib")[0]
     }
 
     if (prod) {
@@ -241,16 +253,16 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
   }
 
   // Endereco emitente
-  const enderEmit = emit?.getElementsByTagName("enderEmit")[0]
-  const enderDest = dest?.getElementsByTagName("enderDest")[0]
+  const enderEmit = emit ? getElementsByLocalName(emit, "enderEmit")[0] : undefined
+  const enderDest = dest ? getElementsByLocalName(dest, "enderDest")[0] : undefined
 
   // Transportador
-  const transporta = transp?.getElementsByTagName("transporta")[0]
-  const veicTransp = transp?.getElementsByTagName("veicTransp")[0]
-  const vol = transp?.getElementsByTagName("vol")[0]
+  const transporta = transp ? getElementsByLocalName(transp, "transporta")[0] : undefined
+  const veicTransp = transp ? getElementsByLocalName(transp, "veicTransp")[0] : undefined
+  const vol = transp ? getElementsByLocalName(transp, "vol")[0] : undefined
 
   // Duplicatas
-  const dups = cobr?.getElementsByTagName("dup") || []
+  const dups = cobr ? getElementsByLocalName(cobr, "dup") : []
   const duplicatas: NFEData["duplicatas"] = []
   for (let i = 0; i < dups.length; i++) {
     const dup = dups[i]
@@ -274,17 +286,17 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
       ).trim()
     : ""
   
-  // Detectar tipo de produto baseado na descrição dos itens
-  const descricaoProdutos = itens.map(i => i.descricao).join(" ")
+  // Classificar apenas pelos NCMs dos itens da nota
+  const ncmsProdutos = itens.map(i => i.ncm).join(" ")
   
-  const infNFeEl = doc.getElementsByTagName("infNFe")[0]
+  const infNFeEl = getElementsByLocalName(doc, "infNFe")[0]
   let chaveAcesso = protNFe ? getTextContent(doc, "chNFe", protNFe as Element) : ""
   if (!chaveAcesso && infNFeEl) {
     const idAttr = infNFeEl.getAttribute("Id") || infNFeEl.getAttribute("id") || ""
     chaveAcesso = idAttr.replace(/^NFe/i, "").trim()
   }
   if (!chaveAcesso) {
-    const chNFeEl = doc.getElementsByTagName("chNFe")[0]
+    const chNFeEl = getElementsByLocalName(doc, "chNFe")[0]
     if (chNFeEl && chNFeEl.textContent) {
       chaveAcesso = chNFeEl.textContent.trim()
     }
@@ -297,6 +309,7 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     getTextContent(doc, "CNPJ", dest) || getTextContent(doc, "CPF", dest)
   )
   const verificacaoCNPJ = verifyChaveCNPJ(chaveAcesso, emitCnpj, destCnpj)
+  const transbordoCadastro = resolveCustomTransbordoByCnpjInText(doc.documentElement?.textContent || "")
 
   return {
     tipo,
@@ -314,9 +327,10 @@ function parseNFeData(doc: Document, tipo: "NFe" | "NFSe" | "Desconhecido"): NFE
     folha: "1/1",
     // Campos extraídos das informações complementares
     terminalEntrega: extractTerminalEntrega(informacoesComplementares, doc),
-    transbordo: extractTransbordo(informacoesComplementares, `${getTextContent(doc, "xMun", enderEmit)} ${getTextContent(doc, "xNome", emit)} ${getTextContent(doc, "xMun", enderDest)}`),
+    transbordo: transbordoCadastro?.nome || "",
+    transbordoCnpj: transbordoCadastro?.cnpj || "",
     retirada: extractRetirada(informacoesComplementares),
-    tipoProduto: detectTipoProduto(descricaoProdutos, informacoesComplementares),
+    tipoProduto: detectTipoProduto(ncmsProdutos),
     emitente: {
       cnpj: emitCnpj,
       nome: getTextContent(doc, "xNome", emit),
@@ -758,299 +772,19 @@ export function verifyChaveCNPJ(
 }
 
 // Funções para extrair informações das informações complementares
-function extractTerminalEntrega(infComplementares: string, doc?: Document): string {
-  // 0. Se houver tag XML <entrega>
-  if (doc) {
-    const entregaEl = doc.getElementsByTagName("entrega")[0]
-    if (entregaEl) {
-      const entregaNome = getTextContent(doc, "xNome", entregaEl)
-      const entregaCNPJ = getTextContent(doc, "CNPJ", entregaEl)
-      if (isUltrafertil(`${entregaNome} ${entregaCNPJ}`)) {
-        return 'ULTRAFERTIL'
-      }
-      if (/\bTEAG\b/i.test(entregaNome)) return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-      if (/\bTEG\b/i.test(entregaNome)) return 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-      if (/\bTES\b/i.test(entregaNome)) return 'TES - TERMINAL EXPORTADOR DE SANTOS'
-      if (entregaNome.trim()) return entregaNome.trim()
-    }
-  }
-
-  if (!infComplementares) return ""
-
-  // 1. ULTRAFERTIL (Prioridade Máxima se presente nas observações/infCpl)
-  if (isUltrafertil(infComplementares)) {
-    return 'ULTRAFERTIL'
-  }
-
-  const uppercase = infComplementares.toUpperCase()
-  const explicitTerminalCode = getExplicitGuarujaTerminalCode(infComplementares)
-  if (explicitTerminalCode === 'TEAG') return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-  if (explicitTerminalCode === 'TEG') return 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-
-  // 2. Verificação por códigos/locais conhecidos em notas de exportação/agronegócio
-  // TEAG - TERMINAL DE ACUCAR DO GUARUJA
-  if (
-    /\bTEAG\b/i.test(infComplementares) ||
-    uppercase.includes('04.721.589/0001-78') ||
-    infComplementares.includes('04721589000178') ||
-    infComplementares.includes('335127598119') ||
-    infComplementares.includes('335.127.598.119') ||
-    /TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR/i.test(infComplementares) ||
-    /TER.*EXP.*ACU[CÇ].*GUARUJ[AÁ]/i.test(infComplementares) ||
-    /EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR.*GUARUJ[AÁ]/i.test(infComplementares) ||
-    /BENTO\s*PEDRO\s*DA\s*COSTA/i.test(infComplementares) ||
-    /BENTOPEDRO\s*DA\s*COSTA/i.test(infComplementares)
-  ) {
-    return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-  }
-
-  // TES - TERMINAL EXPORTADOR DE SANTOS
-  if (
-    /\bTES\b/i.test(infComplementares) ||
-    uppercase.includes('TERMINAL EXPORTADOR DE SANTOS') ||
-    uppercase.includes('TES TERMINAL') ||
-    uppercase.includes('18.845.076/0001-83') ||
-    infComplementares.includes('18845076000183')
-  ) {
-    return 'TES - TERMINAL EXPORTADOR DE SANTOS'
-  }
-
-  // Extração direta do bloco "INFORMAÇÕES DO LOCAL DE ENTREGA" da DANFE ou tag <entrega>
-  const entregaSectionMatch = infComplementares.match(/(?:INFORMA[ÇC][ÕO]ES\s+DO\s+LOCAL\s+DE\s+ENTREGA|LOCAL\s+DE\s+ENTREGA|<entrega>)([\s\S]{1,600}?)(?:C[ÁA]LCULO\s+DO\s+IMPOSTO|DADOS\s+DOS\s+PRODUTOS|TRANSPORTADOR|<\/entrega>|$)/i)
-  if (entregaSectionMatch && entregaSectionMatch[1]) {
-    const sec = entregaSectionMatch[1]
-    const secUpper = sec.toUpperCase()
-
-    if (isUltrafertil(sec)) {
-      return 'ULTRAFERTIL'
+function extractTerminalEntrega(infComplementares: string, _doc?: Document): string {
+  // 1. Prioridade: buscar explicitamente a palavra TEG ou TEAG nas informações complementares
+  if (infComplementares) {
+    const explicitTerminal = getExplicitGuarujaTerminalCode(infComplementares)
+    if (explicitTerminal) {
+      return explicitTerminal
     }
 
-    if (
-      /\bTEAG\b/i.test(sec) ||
-      secUpper.includes('04.721.589/0001-78') ||
-      sec.includes('04721589000178') ||
-      sec.includes('335127598119') ||
-      sec.includes('335.127.598.119') ||
-      /TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR/i.test(sec) ||
-      /BENTO\s*PEDRO/i.test(sec)
-    ) {
-      return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
+    // 2. Caso não encontre TEG nem TEAG, usar a extração mecânica pelas expressões de entrega/alfandegado
+    const fromDeliveryRule = extractTerminalFromDeliveryRule(infComplementares)
+    if (fromDeliveryRule) {
+      return fromDeliveryRule
     }
-    if (/\bTES\b/i.test(sec) || secUpper.includes('TERMINAL EXPORTADOR DE SANTOS') || secUpper.includes('TES TERMINAL') || sec.includes('18.845.076/0001-83') || sec.includes('18845076000183')) {
-      return 'TES - TERMINAL EXPORTADOR DE SANTOS'
-    }
-    if (/\bTEG\b/i.test(sec) || secUpper.includes('TERMINAL EXPORTADOR DO GUARUJA') || secUpper.includes('TEG')) {
-      return 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-    }
-    if (/\bTGG\b/i.test(sec) || secUpper.includes('TERMINAL DE GRA') || secUpper.includes('TGG')) {
-      return 'TGG - TERMINAL DE GRAIS DO GUARUJA'
-    }
-    if (/\bCLI\b/i.test(sec) || secUpper.includes('CORREDOR LOGISTICO')) {
-      return 'CLI - CORREDOR LOGISTICO INTEGRADO'
-    }
-  }
-
-  // Extração explícita de "ENTREGA: ..." das Informações Complementares
-  const entregaInfCplMatches = infComplementares.match(/(?:LOCAL\s+DE\s+ENTREGA|ENTREGA)\s*[:=-]\s*([^\n\r,;]{3,120})/gi)
-  if (entregaInfCplMatches) {
-    for (const matchStr of entregaInfCplMatches) {
-      const rawEntrega = matchStr.toUpperCase()
-      if (isUltrafertil(rawEntrega)) {
-        return 'ULTRAFERTIL'
-      }
-      if (/\bTEAG\b|TERMINAL.*A[CÇ][UÚ]CAR|04\.?721\.?589\/?0001-?78|BENTO\s*PEDRO/i.test(rawEntrega)) {
-        return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-      }
-      if (/\bTES\b|TERMINAL.*EXPORTADOR.*SANTOS/i.test(rawEntrega)) {
-        return 'TES - TERMINAL EXPORTADOR DE SANTOS'
-      }
-    }
-  }
-
-  if (/\bTEG\b/i.test(infComplementares) || uppercase.includes('TERMINAL EXPORTADOR DO GUARUJA') || uppercase.includes('TERM EXP GUARUJA') || uppercase.includes('GUARUJA LTDA GUARUJA')) {
-    return 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-  }
-  if (/\bTGG\b/i.test(infComplementares) || uppercase.includes('TERMINAL DE GRAIS DO GUARUJA') || uppercase.includes('TERMINAL DE GRAOS DO GUARUJA')) {
-    return 'TGG - TERMINAL DE GRAIS DO GUARUJA'
-  }
-  if (/\bTAC\b/i.test(infComplementares) || uppercase.includes('TERMINAL DE ARMAZENS')) {
-    return 'TAC - TERMINAL DE ARMAZENS'
-  }
-  if (/\bCLI\b/i.test(infComplementares) || uppercase.includes('CORREDOR LOGISTICO INTEGRADO')) {
-    return 'CLI - CORREDOR LOGISTICO INTEGRADO'
-  }
-  if (uppercase.includes('SANTOS BRASIL')) return 'SANTOS BRASIL'
-  if (uppercase.includes('DP WORLD')) return 'DP WORLD SANTOS'
-  if (uppercase.includes('ECOPORTO')) return 'ECOPORTO SANTOS'
-  if (uppercase.includes('BTP') || uppercase.includes('BRASIL TERMINAL PORTUARIO')) return 'BTP - BRASIL TERMINAL PORTUARIO'
-  if (uppercase.includes('TIPLAM')) return 'TIPLAM - TERMINAL INTEGRADO'
-
-  // 3. Trazer até 15 primeiras palavras depois de ALFANDEGADO, ALFADEGADO, RECINTO ou ENTREGA
-  const regex = /(?:RECINTO\s+ALFANDEGADO|RECINTO\s+ALFADEGADO|ALFANDEGADO|ALFADEGADO|TERMINAL\s+DE\s+ENTREGA|TERMINAL\s+ENTREGA|LOCAL\s+DE\s+ENTREGA|LOCAL\s+DE\s+DESCARGA|DESCARGA\s+NO\s+RECINTO|TERMINAL\s+EXPORTADOR|ENTREGA\s+EM|ENTREGA)\s*[:=-]?\s*([\s\S]{1,500})/i
-
-  const match = infComplementares.match(regex)
-  if (match && match[1]) {
-    let chunk = match[1].trim()
-    chunk = chunk.replace(/^(?:\b(?:EM|DE|NO|NA|SERA|SERÁ|RECINTO|ALFANDEGADO|ALFADEGADO)\b\s*[:=-]?\s*)+/i, "")
-    chunk = chunk.replace(/^(?:NOME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|ME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|RAZ[ÃA]O\s*SOCIAL|NOME|EMPRESA)\s*[:=-]?\s*/i, '').trim()
-
-    if (isUltrafertil(chunk)) {
-      return 'ULTRAFERTIL'
-    }
-
-    const stopKeywords = [
-      "TRANSBORDO", "RETIRADA", "PLACA", "MOTORISTA", "CONTRATO",
-      "DESTINO", "CNPJ", "CPF", "OBS", "VALOR", "PESO", "QTD", "QUANTIDADE",
-      "TICKET", "NAVIO", "SAFRA", "PEDIDO", "NOTA FISCAL", "CHAVE", "DATA", "CEP", "IE"
-    ]
-    for (const kw of stopKeywords) {
-      const idx = chunk.toUpperCase().indexOf(kw)
-      if (idx > 0) {
-        chunk = chunk.substring(0, idx).trim()
-      }
-    }
-    const words = chunk.split(/\s+/).filter(Boolean).slice(0, 15)
-    let val = words.join(' ').replace(/[:=\-.,;]+$/, '').trim()
-    val = val.replace(/^(?:NOME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|ME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|RAZ[ÃA]O\s*SOCIAL|NOME|EMPRESA)\s*[:=-]?\s*/i, '').trim()
-
-    if (isUltrafertil(val)) {
-      return 'ULTRAFERTIL'
-    }
-
-    // Se tiver relação com TEAG explícito
-    if (/\bTEAG\b|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR|04\.?721\.?589\/?0001-?78|BENTO\s*PEDRO/i.test(val)) {
-      return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-    }
-
-    // Se o valor capturado for um transbordo conhecido, NÃO é o terminal de entrega!
-    const valUpper = val.toUpperCase()
-    const isTransbordoHub = /UBERABA|TIUB|FERNANDOPOLIS|FERNANDÓPOLIS|ATT\s*ARMAZENAGEM|RONDONOPOLIS|RIO VERDE|ARAGUARI|ITURAMA|PRADOPOLIS|PEDERNEIRAS|SAO SIMAO|UBERLANDIA|INOCENCIA|GUARA/i.test(valUpper)
-    if (!isTransbordoHub && val.length > 2 && !/^\d+$/.test(val)) {
-      return val
-    }
-  }
-
-  if (/\bTEG\b/i.test(uppercase) || (uppercase.includes('GUARUJA') && uppercase.includes('TERMINAL EXPORTADOR'))) {
-    return 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-  }
-  if (uppercase.includes('SANTOS') && uppercase.includes('TERMINAL')) return 'TERMINAL SANTOS'
-  return ""
-}
-
-function getKnownTransbordo(str: string): string | null {
-  if (!str) return null
-  const catalogMatch = matchTransbordoFromText(str)
-  if (catalogMatch) return catalogMatch
-
-  const upper = str.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-
-  if (
-    upper.includes('FERNANDOPOLIS') ||
-    upper.includes('FERNANDOPOLIS-SP') ||
-    upper.includes('FERNANDOPOLIS - SP') ||
-    upper.includes('ATT ARMAZENAGEM') ||
-    upper.includes('72.451.917/0016-08') ||
-    upper.includes('72451917001608')
-  ) {
-    return 'FERNANDOPOLIS'
-  }
-  if (upper.includes('NOVA AGRI') || upper.includes('NOVAAGRI') || upper.includes('NOVA-AGRI')) {
-    if (upper.includes('ALTO TAQUARI')) return 'NOVA AGRI - ALTO TAQUARI'
-    return 'NOVA AGRI'
-  }
-  if (upper.includes('PRADOPOLIS') || upper.includes('PRADOPOLIS-SP') || upper.includes('PRADOPOLIS - SP')) return 'PRADOPOLIS'
-  if (upper.includes('ALTO TAQUARI')) return 'ALTO TAQUARI'
-  if (upper.includes('ALTO ARAGUAIA') || (upper.includes('ARAGUAIA') && !upper.includes('ARAGUARI'))) return 'ALTO ARAGUAIA'
-  if (upper.includes('RONDONOPOLIS')) {
-    return (upper.includes('RUMO') || upper.includes('MALHA') || upper.includes('TRANSBORDO')) ? 'RONDONOPOLIS (RUMO)' : 'RONDONOPOLIS'
-  }
-  if (upper.includes('RIO VERDE')) return 'RIO VERDE'
-  if (upper.includes('DOM AQUINO')) return 'DOM AQUINO'
-  if (upper.includes('ITURAMA')) return 'ITURAMA'
-  if (upper.includes('ITIQUIRA')) return 'ITIQUIRA'
-  if (upper.includes('UBERLANDIA')) return 'UBERLANDIA'
-  if (upper.includes('SAO SIMAO')) return 'SAO SIMAO'
-  if (upper.includes('CHAPADAO DO SUL')) return 'CHAPADAO DO SUL'
-  if (upper.includes('INOCENCIA')) return 'INOCENCIA'
-  if (upper.includes('RIO PRETO') || upper.includes('SAO JOSE DO RIO PRETO')) return 'RIO PRETO'
-  if (upper.includes('GUARA')) return 'GUARA'
-  if (upper.includes('PEDERNEIRAS')) return 'PEDERNEIRAS (RUMO)'
-  if (upper.includes('ARAGUARI')) return 'ARAGUARI (VLI)'
-  if (upper.includes('UBERABA') || upper.includes('TIUB')) return 'UBERABA'
-  if (upper.includes('COMPANHIA AUXILIAR') || upper.includes('CIA AUXILIAR')) return 'COMPANHIA AUXILIAR DE ARMAZENS GERAIS'
-
-  return null
-}
-
-function extractTransbordo(infComplementares: string, context?: string): string {
-  if (!infComplementares && !context) return ""
-
-  const fullText = `${infComplementares || ''} ${context || ''}`
-  const uppercase = fullText.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-
-  // 1. Prioridade máxima: validar se locais de transbordo cadastrados (Pradópolis, Pederneiras, etc.) constam no documento
-  if (/PRADOPOLIS|PRADÓPOLIS|SAO\s*MARTINHO|SÃO\s*MARTINHO/i.test(uppercase)) {
-    return 'PRADOPOLIS'
-  }
-  if (/PEDERNEIRAS/i.test(uppercase)) {
-    return 'PEDERNEIRAS (RUMO)'
-  }
-
-  // 2. Procurar por trechos específicos perto das palavras-chave indicadas (NUNCA incluir RECINTO ALFANDEGADO ou LOCAL DE ENTREGA)
-  const transbordoKeywordsRegex = /(?:TRANSBORDO|CIDADE DE TRANSBORDO|LOCAL DE TRANSBORDO|SOFRERA\s+TRANSBORDO|MERCADORIA\s+SOFRERA\s+TRANSBORDO|TRANSBORDO\s+NA|TRANSBORDO\s+EM|TRANSBORDO\s+DE|TRANSBORDO\s+NO|CIDADE\s*:)\s*[:=-]?\s*([\s\S]{1,300})/gi
-
-  let match: RegExpExecArray | null
-  while ((match = transbordoKeywordsRegex.exec(infComplementares)) !== null) {
-    const chunk = match[1]
-    const known = getKnownTransbordo(chunk)
-    if (known) return known
-  }
-
-  // 3. Se não encontrou no chunk das palavras-chave, verificar em infComplementares inteira
-  const knownInInf = getKnownTransbordo(infComplementares)
-  if (knownInInf) return knownInInf
-
-  // 4. Se houver menção explícita após palavras-chave sem local pré-mapeado, extrair texto limpo
-  const explicitMatch = infComplementares.match(/(?:SOFRERA\s+TRANSBORDO|MERCADORIA\s+SOFRERA\s+TRANSBORDO|LOCAL\s+DE\s+TRANSBORDO|LOCAL\s+TRANSBORDO|TRANSBORDO\s+NA|TRANSBORDO\s+EM|TRANSBORDO\s+DE|TRANSBORDO\s+NO|TRANSBORDO)\s*[:=-]?\s*([\s\S]{1,300})/i)
-
-  if (explicitMatch && explicitMatch[1]) {
-    let chunk = explicitMatch[1].trim()
-    chunk = chunk.replace(/^(?:EM|DE|NA|NO|SERA|SERÁ|MERCADORIA|CIDADE)\s*[:=-]?\s*/i, '')
-
-    const stopKeywords = [
-      "TERMINAL", "ENTREGA", "RETIRADA", "PLACA", "MOTORISTA", "CONTRATO",
-      "DESTINO", "CNPJ", "CPF", "OBS", "VALOR", "PESO", "QTD", "QUANTIDADE",
-      "TICKET", "NAVIO", "SAFRA", "PEDIDO", "NOTA FISCAL", "CHAVE", "DATA", "CEP", "IE", "RECINTO", "EMITENTE", "DESTINATARIO"
-    ]
-    for (const kw of stopKeywords) {
-      const idx = chunk.toUpperCase().indexOf(kw)
-      if (idx > 0) {
-        chunk = chunk.substring(0, idx).trim()
-      }
-    }
-
-    const words = chunk.split(/\s+/).filter(Boolean).slice(0, 10)
-    let val = words.join(' ').replace(/[:=\-.,;]+$/, '').trim()
-    const valUpper = val.toUpperCase()
-    const isPortTerminal = /\bTEAG\b|\bTEG\b|\bTES\b|\bTGG\b|\bCLI\b|\bSANTOS\b|\bGUARUJ[AÁ]\b|\bTIPLAM\b|TERMINAL.*EXPORTA[CÇ]|RECINTO/i.test(valUpper)
-    if (!isPortTerminal && val.length > 2 && !/^\d+$/.test(val) && !['NÃO', 'NAO', 'DE', 'EM', 'SP', 'MT', 'MS', 'GO', 'MG', 'PR'].includes(valUpper)) {
-      if (uppercase.includes('RUMO') || uppercase.includes('MALHA NORTE')) {
-        return val.toUpperCase().includes('RUMO') ? val : `${val} (RUMO)`
-      }
-      if (uppercase.includes('VLI')) {
-        return val.toUpperCase().includes('VLI') ? val : `${val} (VLI)`
-      }
-      return val
-    }
-  }
-
-  // 5. Fallback final: verificar se qualquer local conhecido de transbordo aparece no texto todo
-  const knownGlobal = getKnownTransbordo(fullText)
-  if (knownGlobal) return knownGlobal
-
-  // Se o emitente for São Martinho (usina em Pradópolis) e nenhum outro transbordo foi indicado
-  if (/SAO\s*MARTINHO|SÃO\s*MARTINHO/i.test(uppercase)) {
-    return 'PRADOPOLIS'
   }
 
   return ""
@@ -1097,14 +831,25 @@ function extractRetirada(infComplementares: string): string {
   return val
 }
 
-export function detectTipoProduto(descricaoProduto: string, infComplementares: string): "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO" {
-  const texto = (descricaoProduto + " " + infComplementares).toUpperCase()
-  
-  if (texto.includes("FARELO") && texto.includes("SOJA")) return "FARELO"
-  if (texto.includes("SOJA")) return "SOJA"
-  if (texto.includes("MILHO")) return "MILHO"
-  if (texto.includes("ACUCAR") || texto.includes("AÇUCAR") || texto.includes("AÇÚCAR")) return "ACUCAR"
-  
+export function detectTipoProduto(ncmsProduto?: string): "SOJA" | "MILHO" | "ACUCAR" | "FARELO" | "OUTRO" {
+  // A classificação começa pelo NCM/SH da seção "Dados dos Produtos".
+  const codigosNCM = String(ncmsProduto || "")
+    .match(/\d{4}[.\s-]?\d{2}[.\s-]?\d{2}|\d{8}/g) || []
+  const normalizados = codigosNCM.map(codigo => codigo.replace(/\D/g, ""))
+
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("2304")) return "FARELO"
+  }
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("1701")) return "ACUCAR"
+  }
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("1201")) return "SOJA"
+  }
+  for (const ncm of normalizados) {
+    if (ncm.startsWith("1005")) return "MILHO"
+  }
+
   return "OUTRO"
 }
 
@@ -1138,32 +883,85 @@ export function extractMercadoria(
   const nfe = nota?.nfeData || nota
   const parsed = nota?.parsedData || (nota?.prodNome ? nota : null)
 
-  const desc = nfe?.produtos?.[0]?.descricao || parsed?.prodNome || ''
-  const infCpl = nfe?.informacoesComplementares || parsed?.infCpl || ''
-  const tp = nfe?.tipoProduto || ''
+  const ncms = [
+    ...(Array.isArray(nfe?.itens) ? nfe.itens.map((item: any) => item?.ncm) : []),
+    parsed?.prodNCM,
+  ].filter(Boolean).join(" ")
 
-  const combined = `${tp} ${desc} ${infCpl} ${rawText || ''}`.toUpperCase()
-
-  if (combined.includes('FARELO') && combined.includes('SOJA')) return 'FARELO DE SOJA'
-  if (combined.includes('SOJA')) return 'SOJA'
-  if (combined.includes('MILHO')) return 'MILHO'
-  if (combined.includes('ACUCAR') || combined.includes('AÇUCAR') || combined.includes('AÇÚCAR')) return 'AÇÚCAR'
-  if (combined.includes('TRIGO')) return 'TRIGO'
-  if (combined.includes('ALGOD')) return 'ALGODÃO'
-  if (combined.includes('FERTILIZ') || combined.includes('ADUBO')) return 'FERTILIZANTE'
-  if (combined.includes('MINER') || combined.includes('MINÉRIO')) return 'MINÉRIO'
-  if (combined.includes('CLINKER') || combined.includes('CIMENTO')) return 'CLÍNKER'
-  if (combined.includes('CELULOSE')) return 'CELULOSE'
-
-  if (desc && desc.trim().length > 0) {
-    return desc.trim().toUpperCase()
-  }
-
-  if (excelStr && excelStr !== '-' && excelStr !== 'N/A') {
-    return excelStr.toUpperCase()
-  }
-
+  const tipoPorNCM = detectTipoProduto(ncms)
+  if (tipoPorNCM === 'FARELO') return 'FARELO DE SOJA'
+  if (tipoPorNCM === 'SOJA') return 'SOJA'
+  if (tipoPorNCM === 'MILHO') return 'MILHO'
+  if (tipoPorNCM === 'ACUCAR') return 'AÇÚCAR'
   return 'N/I'
+}
+
+export function extractNcmFromNote(nota?: any): string {
+  const nfe = nota?.nfeData || nota
+  const parsed = nota?.parsedData || (nota?.prodNome ? nota : null)
+
+  const candidates: string[] = []
+  if (Array.isArray(nfe?.itens)) {
+    for (const item of nfe.itens) {
+      if (item?.ncm) candidates.push(String(item.ncm))
+    }
+  }
+  if (parsed?.prodNCM) candidates.push(String(parsed.prodNCM))
+
+  if (candidates.length === 0 && (nota?.xmlContent || nota?.xmlGerado || nfe?.xmlContent || nfe?.xmlGerado)) {
+    const xml = String(nota?.xmlContent || nota?.xmlGerado || nfe?.xmlContent || nfe?.xmlGerado)
+    const prodMatch = xml.match(/<(?:[^:]+:)?prod\b[^>]*>([\s\S]*?)<\/(?:[^:]+:)?prod>/i)
+    if (prodMatch?.[1]) {
+      const ncmMatch = prodMatch[1].match(/<(?:[^:]+:)?NCM(?:\b[^>]*)>([^<]+)/i)
+      if (ncmMatch?.[1]) candidates.push(ncmMatch[1])
+    }
+  }
+
+  for (const candidate of candidates) {
+    const digits = candidate.replace(/\D/g, '')
+    if (digits.length >= 8) {
+      const ncm = digits.slice(0, 8)
+      return `${ncm.slice(0, 4)}.${ncm.slice(4, 6)}.${ncm.slice(6)}`
+    }
+  }
+
+  return ''
+}
+
+export function extractCfopFromNote(nota?: any): string {
+  const nfe = nota?.nfeData || nota
+
+  const itens = nfe?.itens
+  if (Array.isArray(itens)) {
+    for (const item of itens) {
+      const cfop = String(item?.cfop || '').trim()
+      if (/^[1-7]\d{3}$/.test(cfop)) return cfop
+    }
+  }
+
+  const directCfop = String(nota?.cfop || nfe?.cfop || nota?.parsedData?.cfop || '').trim()
+  if (/^[1-7]\d{3}$/.test(directCfop)) return directCfop
+
+  const xml = String(
+    nota?.xmlContent ||
+    nota?.xmlGerado ||
+    nfe?.xmlContent ||
+    nfe?.xmlGerado ||
+    ''
+  )
+  const xmlMatch = xml.match(/<(?:ns\d+:)?CFOP[^>]*>([^<]+)<\/(?:ns\d+:)?CFOP\s*>/i)
+  if (xmlMatch?.[1]) {
+    const cfop = xmlMatch[1].replace(/\D/g, '').trim()
+    if (/^[1-7]\d{3}$/.test(cfop)) return cfop
+  }
+
+  const text = [
+    nota?.rawSnippet,
+    nota?.parsedData?.rawText,
+    nfe?.informacoesComplementares,
+  ].filter(Boolean).join(' ')
+  const textMatch = text.match(/\b([1-7]\d{3})\b/)
+  return textMatch?.[1] || ''
 }
 
 /**

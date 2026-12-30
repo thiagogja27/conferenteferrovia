@@ -15,8 +15,6 @@ import {
   FileText,
   Trash2,
   Eye,
-  CheckSquare,
-  Square,
   Building2,
   Scale,
 } from 'lucide-react'
@@ -42,13 +40,21 @@ import {
 } from '@/lib/rumo-pdf-parser'
 import { extractPdfTextWithPdfJs } from '@/lib/client-pdf-parser'
 import { notifyWhatsAppEvent } from '@/lib/whatsapp-notifications'
+import { ConfrontoSobreRodasView } from './confronto-sobre-rodas-view'
+import { PlanilhaDigitacaoModal } from './planilha-digitacao-modal'
+import { mapRumoToDigitacaoRows } from '@/lib/planilha-digitacao-export'
+import { useFixedRowVirtualizer } from './use-fixed-row-virtualizer'
 
 interface RumoConverterTabProps {
   onNotify?: (message: string, type?: 'success' | 'warning' | 'error') => void
+  loadedFiles?: any[]
+  splitLayout?: boolean
 }
 
-export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) => {
+export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify, loadedFiles = [], splitLayout = false }) => {
   const [subTab, setSubTab] = useState<'conversao' | 'dashboard' | 'historico'>('conversao')
+  const [activeViewMode, setActiveViewMode] = useState<'desmembres' | 'confronto'>('desmembres')
+  const [isDigitacaoModalOpen, setIsDigitacaoModalOpen] = useState(false)
 
   // Estados de Upload e Processamento
   const [isProcessing, setIsProcessing] = useState(false)
@@ -64,7 +70,6 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
 
   // Filtros de busca e controle de linhas concluídas (conferência)
   const [searchQuery, setSearchQuery] = useState('')
-  const [completedDesmembreRows, setCompletedDesmembreRows] = useState<number[]>([])
   const [historyFiles, setHistoryFiles] = useState<RumoFileEntry[]>([])
   const [selectedTrainId, setSelectedTrainId] = useState('')
 
@@ -79,8 +84,6 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
     setIsProcessing(true)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setCompletedDesmembreRows([])
-
     try {
       let extractionResult: RumoExtractionResult | null = null
       let excelBase64: string | null = null
@@ -99,7 +102,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
               clientResult.desmembreRows,
               clientResult.cnpjData
             )
-            excelBase64 = buildRumoExcelBase64(wb)
+            excelBase64 = await buildRumoExcelBase64(wb)
           }
         }
       } catch (clientErr) {
@@ -175,7 +178,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
       if (excelBase64) {
         downloadBase64Excel(excelBase64, extractionResult.outputFileName)
       } else {
-        exportRumoExcelFile(
+        await exportRumoExcelFile(
           extractionResult.aoaData,
           extractionResult.desmembreRows,
           extractionResult.cnpjData,
@@ -223,19 +226,9 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
     }
   }
 
-  // 5. Toggle de conferência de linhas de desmembre
-  const handleToggleDesmembreCheck = (rowIndex: number) => {
-    setCompletedDesmembreRows((prev) =>
-      prev.includes(rowIndex) ? prev.filter((idx) => idx !== rowIndex) : [...prev, rowIndex]
-    )
-  }
-
   // 6. Dados tabulares filtrados
   const mainTableHeader = activeResult?.aoaData?.[0] || []
-  const mainTableBody = activeResult?.aoaData?.slice(1) || []
-
-  const desmembreHeader = activeResult?.desmembreRows?.[0] || []
-  const desmembreBody = activeResult?.desmembreRows?.slice(1) || []
+  const mainTableBody = useMemo(() => activeResult?.aoaData?.slice(1) || [], [activeResult])
 
   const filteredMainBody = useMemo(() => {
     if (!searchQuery.trim()) return mainTableBody
@@ -245,21 +238,18 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
     )
   }, [mainTableBody, searchQuery])
 
-  const filteredDesmembreBody = useMemo(() => {
-    if (!searchQuery.trim()) return desmembreBody
-    const q = searchQuery.toLowerCase()
-    return desmembreBody.filter((row) =>
-      row.some((cell) => cell && cell.toLowerCase().includes(q))
-    )
-  }, [desmembreBody, searchQuery])
-
-  // Cores alternadas para desmembres
-  let lastWagonId: string | null = null
-  let colorIndex = 0
-  const colorClasses = [
-    'bg-amber-50/70 dark:bg-amber-950/20',
-    'bg-blue-50/70 dark:bg-blue-950/20',
-  ]
+  const {
+    scrollContainerRef: mainTableScrollRef,
+    startIndex: mainTableStartIndex,
+    endIndex: mainTableEndIndex,
+    topSpacerHeight: mainTableTopSpacer,
+    bottomSpacerHeight: mainTableBottomSpacer,
+  } = useFixedRowVirtualizer(
+    filteredMainBody.length,
+    42,
+    8,
+    `${activeFileName ?? ''}:${searchQuery}`
+  )
 
   // 7. Agregações para o Dashboard Operacional (Trens por mês, Vagões por Destinatário, Peso por Mês)
   const { monthlyData, monthlyWeightData, consigneeData, trainOptions } = useMemo(() => {
@@ -407,8 +397,8 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
   }
 
   // 9. Re-exportar Excel de um envio do histórico
-  const handleExportHistoric = (file: RumoFileEntry) => {
-    exportRumoExcelFile(file.tableData, file.desmembreRows, file.cnpjData, file.name)
+  const handleExportHistoric = async (file: RumoFileEntry) => {
+    await exportRumoExcelFile(file.tableData, file.desmembreRows, file.cnpjData, file.name)
     if (onNotify) {
       onNotify(`Download do arquivo "${file.name}" iniciado.`, 'success')
     }
@@ -419,8 +409,21 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
     setHistoryFiles((prev) => prev.filter((file) => file.id !== id))
   }
 
+  const handleClearSummary = () => {
+    setActiveResult(null)
+    setActiveFileName(null)
+    setActiveFileBase64Excel(null)
+    setErrorMessage(null)
+    setSuccessMessage(null)
+    setSearchQuery('')
+    setActiveViewMode('desmembres')
+  }
+
   return (
-    <div className="space-y-6">
+    <div className={splitLayout ? 'contents' : 'space-y-6'}>
+      <div className={splitLayout
+        ? subTab === 'conversao' ? 'min-w-0 space-y-6' : 'col-span-full space-y-6'
+        : 'contents'}>
       {/* Banner / Cabeçalho da Aba */}
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-5 shadow-xs transition-all">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -457,6 +460,21 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
           {/* Caixa de Upload Drag & Drop */}
           <Card className="border-dashed border-2 border-indigo-200 dark:border-indigo-900/60 bg-white/60 dark:bg-zinc-900/60 hover:border-indigo-400 transition-all">
             <CardContent className="p-6">
+              {activeResult && (
+                <div className="mb-3 flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleClearSummary}
+                    disabled={isProcessing}
+                    className="gap-1.5 text-zinc-600 hover:text-destructive"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Limpar resumo
+                  </Button>
+                </div>
+              )}
               <div
                 onDragOver={(e) => {
                   e.preventDefault()
@@ -521,7 +539,12 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
               </div>
             </CardContent>
           </Card>
+        </div>
+      )}
+      </div>
 
+      {subTab === 'conversao' && (errorMessage || successMessage || activeResult) && (
+        <div className={splitLayout ? 'col-span-full space-y-6' : 'contents'}>
           {/* Mensagens de Alerta / Sucesso */}
           {errorMessage && (
             <div className="flex items-center gap-2.5 p-4 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs animate-in fade-in">
@@ -555,9 +578,9 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
           {activeResult && (
             <div className="space-y-6">
               {/* KPIs da Composição */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <Card className="p-4 border-zinc-200 dark:border-zinc-800">
-                  <span className="text-[11px] font-bold uppercase text-zinc-400 block mb-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <Card className="p-3.5 border-zinc-200 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
                     Composição / Trem
                   </span>
                   <div className="text-base font-extrabold text-foreground truncate">
@@ -570,11 +593,11 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                   )}
                 </Card>
 
-                <Card className="p-4 border-zinc-200 dark:border-zinc-800">
-                  <span className="text-[11px] font-bold uppercase text-zinc-400 block mb-1">
+                <Card className="p-3.5 border-zinc-200 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
                     Total de Vagões
                   </span>
-                  <div className="text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                  <div className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
                     {activeResult.totalWagons}
                   </div>
                   <span className="text-[10px] text-zinc-500">
@@ -582,11 +605,11 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                   </span>
                 </Card>
 
-                <Card className="p-4 border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20">
-                  <span className="text-[11px] font-bold uppercase text-amber-700 dark:text-amber-400 block mb-1">
+                <Card className="p-3.5 border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 block mb-1">
                     Desmembres Detectados
                   </span>
-                  <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400">
+                  <div className="text-xl font-extrabold text-amber-600 dark:text-amber-400">
                     {activeResult.desmembreCount}
                   </div>
                   <span className="text-[10px] text-amber-800 dark:text-amber-300">
@@ -596,17 +619,31 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                   </span>
                 </Card>
 
-                <Card className="p-4 border-zinc-200 dark:border-zinc-800">
-                  <span className="text-[11px] font-bold uppercase text-zinc-400 block mb-1">
-                    Exportação Excel
+                <Card className="p-3.5 border-purple-200 dark:border-purple-900/60 bg-purple-50/30 dark:bg-purple-950/20">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-400 block mb-1">
+                    Confronto Sobre Rodas
                   </span>
                   <Button
                     size="sm"
-                    onClick={() => {
+                    onClick={() => setActiveViewMode('confronto')}
+                    className="w-full mt-1 bg-purple-600 hover:bg-purple-700 text-white text-xs h-7.5 gap-1.5 cursor-pointer shadow-xs font-semibold"
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    Abrir Confronto
+                  </Button>
+                </Card>
+
+                <Card className="p-3.5 border-zinc-200 dark:border-zinc-800">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                    Exportação Rumo
+                  </span>
+                  <Button
+                    size="sm"
+                    onClick={async () => {
                       if (activeFileBase64Excel) {
                         downloadBase64Excel(activeFileBase64Excel, activeResult.outputFileName)
                       } else {
-                        exportRumoExcelFile(
+                        await exportRumoExcelFile(
                           activeResult.aoaData,
                           activeResult.desmembreRows,
                           activeResult.cnpjData,
@@ -614,7 +651,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                         )
                       }
                     }}
-                    className="w-full mt-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-8 gap-1.5 cursor-pointer shadow-xs"
+                    className="w-full mt-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-7.5 gap-1.5 cursor-pointer shadow-xs font-semibold"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Baixar .XLSX
@@ -622,10 +659,66 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                 </Card>
               </div>
 
-              {/* Resumo de Desmembres */}
-              {activeResult.desmembreCount > 0 && (
-                <Card className="border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/20">
-                  <CardHeader className="pb-2">
+              {/* Seletor de visualização: Desmembres da Composição vs. Confronto Sobre Rodas */}
+              <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3 flex-wrap gap-2">
+                <div className="flex items-center gap-1.5 p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setActiveViewMode('desmembres')}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-2 ${
+                      activeViewMode === 'desmembres'
+                        ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-foreground'
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Desmembres da Composição
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-mono">
+                      {activeResult.desmembreCount}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveViewMode('confronto')}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-2 ${
+                      activeViewMode === 'confronto'
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:text-foreground'
+                    }`}
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    Confronto Estoque Sobre Rodas
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 font-mono">
+                      Placa · NFE · Rateio
+                    </span>
+                  </button>
+                </div>
+
+                <Button
+                  size="sm"
+                  onClick={() => setIsDigitacaoModalOpen(true)}
+                  title="Formalizar Planilha de Digitação (Vagão, Bruto, NFe, Data NFe, Rateio, Chave NF, Mercadoria, Fornecedor, Operação, CNPJ Dest., Data, Hora, CFOP)"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-8.5 px-3.5 gap-1.5 cursor-pointer shadow-xs font-semibold"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Planilha de Digitação (.xlsx)
+                </Button>
+              </div>
+
+              {activeViewMode === 'confronto' ? (
+                <ConfrontoSobreRodasView
+                  aoaData={activeResult.aoaData}
+                  trainName={activeResult.trainName}
+                  prefixo={activeResult.prefixo}
+                  outputFileName={activeResult.outputFileName}
+                  onNotify={onNotify}
+                />
+              ) : (
+                <>
+                  {/* Resumo de Desmembres */}
+                  {activeResult.desmembreCount > 0 && (
+                    <Card className="border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/20">
+                      <CardHeader className="pb-2">
                     <CardTitle className="text-sm font-bold text-indigo-900 dark:text-indigo-200 flex items-center gap-2">
                       <Layers className="h-4 w-4 text-indigo-600" />
                       Resumo de Desmembres da Composição
@@ -646,12 +739,12 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                               ([remetente, count]) => (
                                 <div
                                   key={remetente}
-                                  className="flex items-center justify-between p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-indigo-100 dark:border-indigo-900 text-xs shadow-2xs"
+                                  className="flex items-center justify-between p-2.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/80 border border-indigo-300 dark:border-indigo-700 text-xs shadow-2xs"
                                 >
-                                  <span className="font-semibold text-zinc-800 dark:text-zinc-200 truncate pr-2">
+                                  <span className="font-semibold text-indigo-950 dark:text-indigo-100 truncate pr-2">
                                     {remetente}
                                   </span>
-                                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold font-mono text-[11px] shrink-0">
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-300 dark:bg-indigo-800 text-indigo-950 dark:text-indigo-50 font-bold font-mono text-[11px] shrink-0">
                                     {count}x
                                   </span>
                                 </div>
@@ -684,95 +777,6 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                 )}
               </div>
 
-              {/* Tabela de Detalhes dos Desmembres com Checkbox de Conferência */}
-              {desmembreBody.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                      <span>Detalhes dos Desmembres</span>
-                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-normal">
-                        {filteredDesmembreBody.length} item(ns)
-                      </span>
-                    </h3>
-                    <span className="text-[11px] text-zinc-500">
-                      Marque a caixa para sinalizar vagão conferido
-                    </span>
-                  </div>
-
-                  <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs">
-                    <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
-                      <thead className="bg-zinc-50 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 uppercase text-[10px] font-bold tracking-wider">
-                        <tr>
-                          <th className="px-4 py-3 text-left whitespace-nowrap">Concluído</th>
-                          {desmembreHeader.map((col, idx) => (
-                            <th key={idx} className="px-4 py-3 text-left whitespace-nowrap">
-                              {col}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 font-mono">
-                        {filteredDesmembreBody.length > 0 ? (
-                          filteredDesmembreBody.map((row, rowIndex) => {
-                            const currentWagonId = row[0]
-                            if (rowIndex === 0 || currentWagonId !== lastWagonId) {
-                              if (rowIndex > 0) colorIndex = 1 - colorIndex
-                              lastWagonId = currentWagonId
-                            }
-
-                            const isCompleted = completedDesmembreRows.includes(rowIndex)
-                            const rowBg = isCompleted
-                              ? 'bg-emerald-50/80 dark:bg-emerald-950/30'
-                              : colorClasses[colorIndex]
-
-                            return (
-                              <tr key={rowIndex} className={`${rowBg} transition-colors`}>
-                                <td className="px-4 py-2.5 whitespace-nowrap">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleDesmembreCheck(rowIndex)}
-                                    className="cursor-pointer text-indigo-600 dark:text-indigo-400 hover:opacity-80"
-                                  >
-                                    {isCompleted ? (
-                                      <CheckSquare className="h-4 w-4 text-emerald-600" />
-                                    ) : (
-                                      <Square className="h-4 w-4 text-zinc-400" />
-                                    )}
-                                  </button>
-                                </td>
-                                {row.map((cell, cellIndex) => (
-                                  <td
-                                    key={cellIndex}
-                                    className={`px-4 py-2.5 whitespace-nowrap ${
-                                      isCompleted
-                                        ? 'text-zinc-400 line-through'
-                                        : cellIndex === 0
-                                          ? 'font-bold text-zinc-900 dark:text-zinc-100'
-                                          : 'text-zinc-700 dark:text-zinc-300'
-                                    }`}
-                                  >
-                                    {cell || '-'}
-                                  </td>
-                                ))}
-                              </tr>
-                            )
-                          })
-                        ) : (
-                          <tr>
-                            <td
-                              colSpan={desmembreHeader.length + 1}
-                              className="text-center py-6 text-zinc-400"
-                            >
-                              Nenhum desmembre encontrado com o filtro aplicado.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
               {/* Tabela de Todos os Dados Extraídos */}
               {mainTableBody.length > 0 && (
                 <div className="space-y-3">
@@ -785,7 +789,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                     </h3>
                   </div>
 
-                  <div className="overflow-x-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs max-h-[600px] custom-scrollbar">
+                  <div ref={mainTableScrollRef} className="overflow-auto rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs max-h-[600px] custom-scrollbar">
                     <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
                       <thead className="bg-zinc-50 dark:bg-zinc-800/80 text-zinc-600 dark:text-zinc-300 uppercase text-[10px] font-bold tracking-wider sticky top-0 z-10">
                         <tr>
@@ -798,9 +802,18 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                       </thead>
                       <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
                         {filteredMainBody.length > 0 ? (
-                          filteredMainBody.map((row, rowIndex) => (
+                          <>
+                            {mainTableTopSpacer > 0 && (
+                              <tr aria-hidden="true">
+                                <td colSpan={mainTableHeader.length} className="p-0 border-0" style={{ height: mainTableTopSpacer }} />
+                              </tr>
+                            )}
+                            {filteredMainBody.slice(mainTableStartIndex, mainTableEndIndex).map((row, visibleIndex) => {
+                              const rowIndex = mainTableStartIndex + visibleIndex
+                              return (
                             <tr
                               key={rowIndex}
+                              style={{ height: 42 }}
                               className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors"
                             >
                               {row.map((cell, cellIndex) => (
@@ -816,7 +829,14 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                                 </td>
                               ))}
                             </tr>
-                          ))
+                              )
+                            })}
+                            {mainTableBottomSpacer > 0 && (
+                              <tr aria-hidden="true">
+                                <td colSpan={mainTableHeader.length} className="p-0 border-0" style={{ height: mainTableBottomSpacer }} />
+                              </tr>
+                            )}
+                          </>
                         ) : (
                           <tr>
                             <td
@@ -832,8 +852,10 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
                   </div>
                 </div>
               )}
-            </div>
+            </>
           )}
+        </div>
+      )}
         </div>
       )}
 
@@ -841,7 +863,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
       {/* SUB-ABA 2: DASHBOARD OPERACIONAL BI                                       */}
       {/* ========================================================================= */}
       {subTab === 'dashboard' && (
-        <div className="space-y-6">
+        <div className={splitLayout ? 'col-span-full space-y-6' : 'space-y-6'}>
           {historyFiles.length === 0 ? (
             <Card className="p-8 text-center border-dashed border-2 border-zinc-200 dark:border-zinc-800">
               <BarChart3 className="h-10 w-10 text-zinc-400 mx-auto mb-2" />
@@ -1084,7 +1106,7 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
       {/* SUB-ABA 3: ÚLTIMOS ENVIOS (HISTÓRICO)                                     */}
       {/* ========================================================================= */}
       {subTab === 'historico' && (
-        <Card className="border-zinc-200 dark:border-zinc-800 shadow-xs">
+        <Card className={splitLayout ? 'col-span-full border-zinc-200 dark:border-zinc-800 shadow-xs' : 'border-zinc-200 dark:border-zinc-800 shadow-xs'}>
           <CardHeader className="pb-3 flex flex-row items-center justify-between">
             <div>
               <CardTitle className="text-base font-bold flex items-center gap-2">
@@ -1198,6 +1220,18 @@ export const RumoConverterTab: React.FC<RumoConverterTabProps> = ({ onNotify }) 
             )}
           </CardContent>
         </Card>
+      )}
+
+      {activeResult && (
+        <PlanilhaDigitacaoModal
+          open={isDigitacaoModalOpen}
+          onClose={() => setIsDigitacaoModalOpen(false)}
+          rows={mapRumoToDigitacaoRows(activeResult, loadedFiles)}
+          baseFileName={activeResult.trainName || activeResult.prefixo || activeResult.outputFileName}
+          sourceLabel="Resumo Rumo"
+          loadedNotes={loadedFiles}
+          onNotify={onNotify}
+        />
       )}
     </div>
   )

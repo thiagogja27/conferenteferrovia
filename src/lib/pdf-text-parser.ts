@@ -1,8 +1,33 @@
-import { sanitizeDestinatarioNome, isCarrierCnpj } from './destinatario-utils';
+import { sanitizeDestinatarioNome, isCarrierCnpj, isInvalidRecipientName } from './destinatario-utils';
 import { getExplicitGuarujaTerminalCode, isUltrafertil, extractTerminalFromDeliveryRule } from './terminal-utils';
-import { resolveDestinatarioCadastro } from './cadastros-logisticos-service';
+import {
+  resolveCustomTransbordoByCnpjInText,
+  resolveDestinatarioCadastro,
+} from './cadastros-logisticos-service';
 
 const DANFE_HEADER_REGEX = /\bDANFE\b|DOCUMENTO AUXILIAR\s+(?:DA|DE)\s+(?:NOTA(?:\s+FISCAL)?|NF-?E)/i;
+
+function normalizeVerticalRecipientLabels(text: string): string {
+  return text
+    .replace(/D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O\s*[\/\-]?\s*R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E/gi, 'DESTINATÁRIO/REMETENTE')
+    .replace(/R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E\s*[\/\-]?\s*D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O/gi, 'REMETENTE/DESTINATÁRIO')
+    .replace(/E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R\s*[\/\-]?\s*O\s*I\s*R\s*[ÁA]\s*T\s*A\s*N\s*I\s*T\s*S\s*E\s*D/gi, 'DESTINATÁRIO/REMETENTE')
+    .replace(/O\s*I\s*R\s*[ÁA]\s*T\s*A\s*N\s*I\s*T\s*S\s*E\s*D\s*[\/\-]?\s*E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R/gi, 'REMETENTE/DESTINATÁRIO')
+    .replace(/(^|[\n\r])[ \t]*(?:R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E|E\s*T\s*N\s*E\s*T\s*E\s*M\s*E\s*R)[ \t]*(?=[\n\r]|$)/gi, '$1REMETENTE');
+}
+
+// Em DANFEs cujo quadro DESTINATÁRIO/REMETENTE é extraído com os valores antes do rótulo
+// (ex.: layout NT 2025), os dados do destinatário ficam no trecho imediatamente anterior ao título.
+function getRecipientValuesBeforeLabel(text: string, labelIndex: number): string {
+  const windowStart = Math.max(0, labelIndex - 1400)
+  const windowText = text.slice(windowStart, labelIndex)
+  const boundaryRegex = /(?:NATUREZA\s+DA\s+OPERA[ÇC][ÃA]O|PROTOCOLO\s+DE\s+AUTORIZA[ÇC][ÃA]O(?:\s+DE\s+USO)?|C[ÁA]LCULO\s+DO\s+IMPOSTO|CHAVE\s+DE\s+ACESSO|DADOS\s+ADICIONAIS|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|---\s*PAGINA\s*---)/gi
+  let cutIndex = 0
+  for (const match of windowText.matchAll(boundaryRegex)) {
+    cutIndex = Math.max(cutIndex, (match.index ?? 0) + match[0].length)
+  }
+  return windowText.slice(cutIndex)
+}
 
 export interface ParsedNFeData {
   chave: string;
@@ -13,6 +38,7 @@ export interface ParsedNFeData {
   cDV: string;
   natOp: string;
   dhEmi: string;
+  dataEmissao?: string;
   emitCNPJ: string;
   emitNome: string;
   emitFant: string;
@@ -67,6 +93,7 @@ export interface ParsedNFeData {
   infCpl: string;
   terminalEntrega: string;
   transbordo: string;
+  transbordoCnpj?: string;
   retirada: string;
   rawSnippet?: string;
 }
@@ -75,6 +102,20 @@ export interface PDFDanfeItem {
   xml: string;
   fileName: string;
   parsedData: ParsedNFeData;
+}
+
+function extractDanfeProductSection(text: string): string {
+  const startMatch = text.match(
+    /DADOS\s+DO(?:S)?\s+PRODUTO(?:S)?(?:\s*\/\s*SERVI[CÇ]OS?)?|PROD\/SERV|DESCRI[CÇ][AÃ]O\s+DO(?:S)?\s+PRODUTO(?:S)?(?:\s*\/\s*SERVI[CÇ]OS?)?/i
+  );
+  if (!startMatch || startMatch.index === undefined) return '';
+
+  const start = startMatch.index + startMatch[0].length;
+  const remainder = text.substring(start);
+  const endMatch = remainder.match(/C[AÁ]LCULO\s+DO\s+IMPOSTO|DADOS\s+ADICIONAIS|INFORMA[CÇ][OÕ]ES\s+COMPLEMENTARES|TRANSPORTADOR(?:\s*\/\s*VOLUMES\s+TRANSPORTADOS)?/i);
+  return endMatch && endMatch.index !== undefined
+    ? remainder.substring(0, endMatch.index)
+    : remainder;
 }
 
 export function cleanNumeric(str: string): string {
@@ -442,6 +483,8 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       emitNome = 'COOPERATIVA PROD DE CANA-DE-ACUCAR (USINA SAO JOSE)';
     } else if (emitCNPJRaw.startsWith('60498706') || /CARGILL/i.test(cleanText.substring(0, 800))) {
       emitNome = 'CARGILL AGRICOLA SA';
+    } else if (emitCNPJRaw.startsWith('47067525') || /LOUIS\s*DREYFUS|LDC\b/i.test(cleanText.substring(0, 800))) {
+      emitNome = 'LOUIS DREYFUS COMPANY BRASIL S.A.';
     } else if (emitCNPJRaw.startsWith('51843514')) {
       emitNome = 'TIETE AGROINDUSTRIAL S.A.';
     } else if (emitCNPJRaw.startsWith('43545284')) {
@@ -481,8 +524,33 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   // Isolar o texto estritamente fiscal antes de DADOS ADICIONAIS / INFORMAÇÕES COMPLEMENTARES
   // Isso impede categoricamente que CNPJ de terminal portuário, armazém, operador ou cliente logístico citado
   // nos dados adicionais seja indevidamente assumido como o CNPJ do Destinatário da nota.
-  const dadosAdicionaisIdx = text.search(/(?:INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|INFORMAC[ÕO]ES\s+COMPLEMENTARES|INFORMACOES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|INF\.\s*CONTRIBUINTE|RESERVADO\s+AO\s+FISCO)/i);
+  const dadosAdicionaisIdx = text.search(/(?:INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|INFORMAC[ÕO]ES\s+COMPLEMENTARES|INFORMACOES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|INF\.\s*CONTRIBUINTE)/i);
   const textFiscal = dadosAdicionaisIdx > 0 ? text.substring(0, dadosAdicionaisIdx) : text;
+
+  // CNPJs que NUNCA podem ser usados como Destinatário: transportador/volumes e locais de retirada/entrega
+  const excludedRecipientCnpjs = new Set<string>();
+  const collectExcludedCnpjs = (segment: string) => {
+    const found = segment.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [];
+    found.forEach((value) => {
+      const digits = value.replace(/\D/g, '');
+      if (digits.length === 14 && digits !== emitCNPJRaw) excludedRecipientCnpjs.add(digits);
+    });
+  };
+
+  // Identificar explicitamente CNPJs de LOCAL DE RETIRADA e LOCAL DE ENTREGA para NUNCA confundi-los com o Destinatário da NF-e
+  let retiradaCNPJ = '';
+  const retMatch = textFiscal.match(/(?:INF\.?\s*(?:DO\s*)?LOCAL\s*(?:DE\s*)?RETIRADA|LOCAL\s*DE\s*RETIRADA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
+  if (retMatch) {
+    retiradaCNPJ = retMatch[1].replace(/\D/g, '');
+    excludedRecipientCnpjs.add(retiradaCNPJ);
+  }
+
+  let entregaCNPJ = '';
+  const entMatch = textFiscal.match(/(?:INF\.?\s*(?:DO\s*)?LOCAL\s*(?:DE\s*)?ENTREGA|LOCAL\s*DE\s*ENTREGA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
+  if (entMatch) {
+    entregaCNPJ = entMatch[1].replace(/\D/g, '');
+    excludedRecipientCnpjs.add(entregaCNPJ);
+  }
 
   // Bloco de transportador para identificar e ignorar o CNPJ da transportadora
   let transpBlockCNPJ = '';
@@ -491,47 +559,60 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     const candidateTransp = transpAdjacentMatch[1].replace(/\D/g, '');
     if (candidateTransp !== emitCNPJRaw) {
       transpBlockCNPJ = candidateTransp;
+      excludedRecipientCnpjs.add(candidateTransp);
     }
   }
 
-  if (!transpBlockCNPJ) {
-    const transpBlockMatch = textFiscal.match(/(?:TRANSPORTADOR\s*\/?\s*VOLUMES\s+TRANSPORTADOS|TRANSPORTADOR|DADOS\s+DO\s+TRANSPORTE)([\s\S]{1,600})/i);
-    if (transpBlockMatch) {
-      const allCnpjs = transpBlockMatch[1].match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [];
-      for (const m of allCnpjs) {
-        const candidateTransp = m.replace(/\D/g, '');
-        if (candidateTransp !== emitCNPJRaw) {
-          transpBlockCNPJ = candidateTransp;
-          break;
-        }
-      }
+  const transpHeading = textFiscal.match(
+    /(?:TRANSPORTADOR\s*\/?\s*VOLUMES\s+TRANSPORTADOS|TRANSPORTADOR\s*\/\s*VOLUMES|DADOS\s+DO\s+TRANSPORTE|TRANS\s*\/\s*VOLUMES\s+TRANSPORTADOS)/i
+  );
+  if (transpHeading && transpHeading.index !== undefined) {
+    const headingStart = transpHeading.index;
+    const headingEnd = headingStart + transpHeading[0].length;
+    // Layout padrão: valores do transportador vêm depois do título
+    const afterHeading = textFiscal.slice(headingStart, headingEnd + 600);
+    // Ordem de extração invertida: os valores do quadro de volumes/transporte podem vir antes do título.
+    // Só considera o trecho anterior quando ele de fato pertence ao quadro (marcadores de volumes/transporte).
+    const beforeHeadingWindow = textFiscal.slice(Math.max(0, headingStart - 700), headingStart);
+    const boxStart = beforeHeadingWindow.search(/QUANTIDADE\s+\d|ESP[EÉ]CIE\s+(?:Granel|GRANEL)|PLACA\s+DO\s+VE[IÍ]CULO|C[ÓO]DIGO\s+ANTT/i);
+    const beforeHeading = boxStart >= 0 ? beforeHeadingWindow.slice(boxStart) : '';
+
+    collectExcludedCnpjs(afterHeading);
+    collectExcludedCnpjs(beforeHeading);
+
+    if (!transpBlockCNPJ) {
+      const transportBoxCnpjs = [beforeHeading, afterHeading]
+        .flatMap((segment) => segment.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [])
+        .map((value) => value.replace(/\D/g, ''))
+        .filter((digits) => digits.length === 14 && digits !== emitCNPJRaw && digits !== retiradaCNPJ && digits !== entregaCNPJ);
+      transpBlockCNPJ = transportBoxCnpjs[0] || '';
+      if (transpBlockCNPJ) excludedRecipientCnpjs.add(transpBlockCNPJ);
     }
   }
 
-  // Identificar explicitamente CNPJs de LOCAL DE RETIRADA e LOCAL DE ENTREGA para NUNCA confundi-los com o Destinatário da NF-e
-  let retiradaCNPJ = '';
-  const retMatch = textFiscal.match(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*RETIRADA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
-  if (retMatch) {
-    retiradaCNPJ = retMatch[1].replace(/\D/g, '');
-  }
-
-  let entregaCNPJ = '';
-  const entMatch = textFiscal.match(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*ENTREGA|LOCAL\s*DE\s*ENTREGA)[\s\S]{0,200}?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\b\d{14}\b)/i);
-  if (entMatch) {
-    entregaCNPJ = entMatch[1].replace(/\D/g, '');
+  // Se houver canhoto de recibo no início do texto ("RECEBEMOS DE ..."), evitar que a palavra "DESTINATÁRIO:" no canhoto seja confundida com a seção oficial
+  let searchScopeForDest = textFiscal;
+  if (/RECEBEMOS\s+DE/i.test(textFiscal)) {
+    const afterCanhotoIdx = textFiscal.search(/(?:IDENTIFICA[ÇC][ÃA]O\s+E\s+ASSINATURA\s+DO\s+RECEBEDOR|\bDANFE\b|DOCUMENTO\s+AUXILIAR)/i);
+    if (afterCanhotoIdx > 0) {
+      searchScopeForDest = textFiscal.substring(afterCanhotoIdx);
+    }
   }
 
   // Em alguns DANFEs o título DESTINATÁRIO/REMETENTE é impresso na vertical.
   // O extrator pode devolver uma letra por linha, então normalizamos apenas esse rótulo antes de procurar o bloco.
-  const recipientTextForMatching = textFiscal
-    .replace(/D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O\s*[\/-]?\s*R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E/gi, 'DESTINATÁRIO/REMETENTE')
-    .replace(/R\s*E\s*M\s*E\s*T\s*E\s*N\s*T\s*E\s*[\/-]?\s*D\s*E\s*S\s*T\s*I\s*N\s*A\s*T\s*[ÁA]\s*R\s*I\s*O/gi, 'REMETENTE/DESTINATÁRIO');
+  const recipientTextForMatching = normalizeVerticalRecipientLabels(searchScopeForDest);
 
-  const destBlockMatch = recipientTextForMatching.match(/(?:DESTINAT[AÁ]RIO\s*[\/\-]\s*REMETENTE|REMETENTE\s*[\/\-]\s*DESTINAT[AÁ]RIO|DADOS\s+DO\s+DESTINAT[AÁ]RIO|DADOS\s+DO\s+REMETENTE|DESTINAT[AÁ]RIO|DESTINATARIO)([\s\S]+)/i);
+  // Buscar primeiro os blocos compostos padrão de DANFE (evitando capturar "DESTINATÁRIO:" isolado fora do quadro)
+  let destBlockMatch = recipientTextForMatching.match(/(?:DESTINAT[AÁ]RIO\s*[\/\-]\s*REMETENTE|REMETENTE\s*[\/\-]\s*DESTINAT[AÁ]RIO|DADOS\s+DO\s+DESTINAT[AÁ]RIO\s*[\/\-]\s*REMETENTE)([\s\S]+)/i);
+  if (!destBlockMatch) {
+    destBlockMatch = recipientTextForMatching.match(/(?:DADOS\s+DO\s+DESTINAT[AÁ]RIO|DADOS\s+DO\s+REMETENTE|(?<!\b[0-9]\s*-\s*)(?:DESTINAT[AÁ]RIO|DESTINATARIO)\b)([\s\S]+)/i);
+  }
+
   if (destBlockMatch) {
     const rawBlock = destBlockMatch[1];
     // Delimitar com rigor o bloco do destinatário antes de qualquer outra seção da DANFE
-    const endBlockIdx = rawBlock.search(/(?:INF\.?\s*DO\s*LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*RETIRADA|INF\.?\s*DO\s*LOCAL\s*DE\s*ENTREGA|LOCAL\s*DE\s*ENTREGA|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|TRANSPORTADOR|DADOS\s+DO\s+TRANSPORTE|VOLUMES\s+TRANSPORTADOS|C[ÁA]LCULO\s+DO\s+IMPOSTO|CALCULO\s+DO\s+IMPOSTO)/i);
+    const endBlockIdx = rawBlock.search(/(?:INF\.?\s*(?:DO\s*)?LOCAL\s*(?:DE\s*)?(?:RETIRADA|ENTREGA)|LOCAL\s*DE\s*RETIRADA|LOCAL\s*DE\s*ENTREGA|INFORMA[ÇC][ÕO]ES\s+COMPLEMENTARES|DADOS\s+ADICIONAIS|TRANSPORTADOR|TRANS\s*\/?\s*VOLUMES|DADOS\s+DO\s+TRANSPORTE|VOLUMES\s+TRANSPORTADOS|C[ÁA]LCULO\s+DO\s+IMPOSTO|CALCULO\s+DO\s+IMPOSTO|VALOR\s+TOTAL\s+D[OA]\s+NOTA|VALOR\s+TOTAL\s+DOS\s+PRODUTOS|\bREMETENTE\b|\bRECEBEDOR\b|DADOS\s+DO\s+PRODUTO)/i);
     const block = endBlockIdx > 0 ? rawBlock.substring(0, endBlockIdx) : rawBlock;
 
     // Extrair Inscrição Estadual específica do destinatário no bloco
@@ -541,25 +622,35 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     }
 
     // Extrair Nome / Razão Social do Destinatário
-    const nameMatch = block.match(/(?:NOME\s*\/\s*RAZÃO\s*SOCIAL|NOME\s*RAZAO\s*SOCIAL|RAZÃO\s*SOCIAL|RAZAO\s*SOCIAL|NOME)?[\s\n\r:-]*([A-ZÀ-Ú0-9\s\.\,\-\/&]{3,80})/i);
-    if (nameMatch) {
-      let raw = nameMatch[1].trim();
-      const stopIdx = raw.search(/(?:AVENIDA|AV\.|RUA|ROD|RODOVIA|ALAMEDA|ESTRADA|PRACA|PRAÇA|ENDEREÇO|ENDEREC|BAIRRO|CNPJ|CPF|CEP|MUNICÍPIO|MUNICIPIO|UF|FONE|TELEFONE|INSCRIÇÃO|INSCRICAO|DATA|ENTRADA|SAIDA|SAÍDA|INSC|FASE|CÓDIGO|CODIGO)/i);
-      if (stopIdx > 0) {
-        raw = raw.substring(0, stopIdx).trim();
+    // 1. Layout tabular onde rótulos aparecem agrupados antes dos valores:
+    // Ex: "NOME / RAZÃO SOCIAL CNPJ / CPF DATA DA EMISSÃO BTG PACTUAL COMMODITIES SERTRADING S.A. 04.626.426/0034-74"
+    const tabularMatch = block.match(/(?:NOME\s*[\/\s]*RAZ[ÃA]O\s*SOCIAL\s*(?:CNPJ\s*[\/\s]*CPF\s*)?(?:DATA\s*(?:DA)?\s*EMISS[ÃA]O\s*)?)[:\s-]*([A-ZÀ-Ú0-9\s\.\,\-\/&]{3,80}?)(?=\s*(?:CNPJ|CPF|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\d{14}|ENDERE[ÇC]O))/i);
+    if (tabularMatch && tabularMatch[1].trim().length > 2 && !/^(?:NOME|RAZ[ÃA]O|SOCIAL|DESTINAT|REMETENT)/i.test(tabularMatch[1].trim()) && !isInvalidRecipientName(tabularMatch[1].trim())) {
+      destNome = tabularMatch[1].trim().replace(/[:=\-.,;]+$/, '').trim();
+    }
+
+    // 2. Rótulo direto: NOME / RAZÃO SOCIAL: <Nome>
+    if (!destNome) {
+      const directMatch = block.match(/(?:NOME\s*[\/\s]*RAZ[ÃA]O\s*SOCIAL|RAZ[ÃA]O\s*SOCIAL)[\s:-]+([A-ZÀ-Ú0-9\s\.\,\-\/&]{3,80})/i);
+      if (directMatch) {
+        let raw = directMatch[1].trim();
+        const stopIdx = raw.search(/(?:AVENIDA|AV\.|RUA|ROD|RODOVIA|ALAMEDA|ESTRADA|PRACA|PRAÇA|ENDEREÇO|ENDEREC|BAIRRO|CNPJ|CPF|CEP|MUNICÍPIO|MUNICIPIO|UF|FONE|TELEFONE|INSCRIÇÃO|INSCRICAO|DATA|ENTRADA|SAIDA|SAÍDA|INSC|FASE|CÓDIGO|CODIGO)/i);
+        if (stopIdx > 0) raw = raw.substring(0, stopIdx).trim();
+        const cand = raw.replace(/[:=\-.,;]+$/, '').trim();
+        if (cand.length > 2 && !/^(?:NOME|RAZ[ÃA]O|SOCIAL)/i.test(cand) && !isInvalidRecipientName(cand)) {
+          destNome = cand;
+        }
       }
-      const candidate = raw.replace(/[:=\-.,;]+$/, '').trim();
-      if (candidate && candidate.length > 2 && !/^(?:NOME|RAZ[ÃA]O|SOCIAL|DESTINAT[AÁ]RIO|REMETENTE)/i.test(candidate)) {
-        destNome = candidate;
-      }
-    } else {
-      // Fallback: pegar as primeiras linhas não vazias do bloco de destinatário que não sejam rótulos
+    }
+
+    // 3. Fallback: primeiras linhas não vazias do bloco de destinatário que não sejam rótulos
+    if (!destNome) {
       const blockLines = block.split(/[\r\n]+/).map(l => l.trim()).filter(l => l.length > 3);
       for (const line of blockLines) {
-        if (!/^(?:DESTINAT|REMETENT|ENDERE|BAIRRO|MUNIC|CNPJ|CPF|CEP|INSC|UF|TELEFONE|FONE|DATA|CÁLCULO|CALCULO|VALOR)/i.test(line)) {
+        if (!/^(?:DESTINAT|REMETENT|ENDERE|BAIRRO|MUNIC|CNPJ|CPF|CEP|INSC|UF|TELEFONE|FONE|DATA|CÁLCULO|CALCULO|VALOR|NOME|RAZ[ÃA]O)/i.test(line)) {
           const stopIdx = line.search(/(?:ROD|RODOVIA|RUA|AV|AVENIDA|ALAMEDA|CNPJ|CPF|CEP)/i);
           const candidateLine = (stopIdx > 0 ? line.substring(0, stopIdx) : line).trim();
-          if (candidateLine.length > 3 && !/^(?:NOME|RAZ[ÃA]O|SOCIAL)/i.test(candidateLine)) {
+          if (candidateLine.length > 3 && !/^(?:NOME|RAZ[ÃA]O|SOCIAL)/i.test(candidateLine) && !isInvalidRecipientName(candidateLine)) {
             destNome = candidateLine;
             break;
           }
@@ -567,15 +658,23 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       }
     }
 
+    // 4. Fallback sem quebras de linha: pegar texto antes de endereço ou CNPJ no início do bloco
+    if (!destNome) {
+      const rawFirstMatch = block.match(/^\s*([A-ZÀ-Ú0-9\s\.\,\-\/&]{3,80}?)(?=\s+(?:ROD|RODOVIA|RUA|AV|AVENIDA|ALAMEDA|ENDEREÇO|CNPJ|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\d{14}))/i);
+      if (rawFirstMatch && rawFirstMatch[1].trim().length > 3 && !/^(?:NOME|RAZ[ÃA]O|DESTINAT)/i.test(rawFirstMatch[1].trim()) && !isInvalidRecipientName(rawFirstMatch[1].trim())) {
+        destNome = rawFirstMatch[1].trim();
+      }
+    }
+
     // 1. Buscar CNPJ/CPF explicitamente rotulado no bloco delimitado (NUNCA busca além de block!)
-    const labelledCnpj = block.match(/\bCNPJ(?:\s*\/\s*CPF)?[^\d]{0,20}(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}\-?\d{2}|\d{14})/i);
-    const labelledCpf = block.match(/\bCPF\b[^\d]{0,20}(\d{3}\.?\d{3}\.?\d{3}\-?\d{2}|\d{11})/i);
+    const labelledCnpj = block.match(/\bCNPJ(?:\s*\/\s*CPF)?[^\d]{0,80}(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}\-?\d{2}|\d{14})/i);
+    const labelledCpf = block.match(/\bCPF\b[^\d]{0,40}(\d{3}\.?\d{3}\.?\d{3}\-?\d{2}|\d{11})/i);
     const labelledIdentity = labelledCnpj || labelledCpf;
     if (labelledIdentity) {
       const candidate = labelledIdentity[1].replace(/\D/g, '');
       if ((candidate.length === 14 || (labelledIdentity === labelledCpf && candidate.length === 11)) &&
           candidate !== destIE && candidate !== emitIE && candidate !== '12' &&
-          !isCarrierCnpj(candidate) && candidate !== transpBlockCNPJ && candidate !== retiradaCNPJ && candidate !== entregaCNPJ) {
+          !isCarrierCnpj(candidate) && !excludedRecipientCnpjs.has(candidate)) {
         destCNPJ = candidate;
       }
     }
@@ -588,7 +687,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       for (const m of formattedCnpjs) {
         const candidate = m.replace(/\D/g, '');
         if (!isCarrierCnpj(candidate) && candidate !== emitIE && candidate !== destIE &&
-            candidate !== transpBlockCNPJ && candidate !== retiradaCNPJ && candidate !== entregaCNPJ) {
+            !excludedRecipientCnpjs.has(candidate)) {
           destCNPJ = candidate;
           break;
         }
@@ -601,46 +700,147 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
       // Buscar qualquer sequência de 14 dígitos contínuos no bloco delimitado de destinatário
       if (!destCNPJ) {
         const allBlock14 = block.match(/(?:^|\D)(\d{14})(?:\D|$)/g) || [];
+        const validCandidates: string[] = [];
         for (const m of allBlock14) {
           const candidate = m.replace(/\D/g, '');
-          if (candidate.length === 14 && candidate !== emitCNPJRaw && candidate !== emitIE && candidate !== destIE &&
-              !isCarrierCnpj(candidate) && candidate !== transpBlockCNPJ && candidate !== retiradaCNPJ && candidate !== entregaCNPJ) {
-            destCNPJ = candidate;
-            break;
+          if (
+            candidate.length === 14 &&
+            candidate !== emitIE &&
+            candidate !== destIE &&
+            !isCarrierCnpj(candidate) &&
+            !excludedRecipientCnpjs.has(candidate)
+          ) {
+            validCandidates.push(candidate);
           }
+        }
+        // Se houver candidato diferente do emitente, priorizá-lo; se não houver ou se emitente=destinatário (ex: remessa/transferência/formação de lote), aceitar o candidato encontrado no bloco de destinatário
+        const distinct = validCandidates.find((c) => c !== emitCNPJRaw);
+        if (distinct) {
+          destCNPJ = distinct;
+        } else if (validCandidates.length > 0) {
+          destCNPJ = validCandidates[0];
         }
       }
     }
 
+    // CEP, inscrição estadual e outros números não podem ser usados como documento do destinatário.
+    const destDigits = destCNPJ.replace(/\D/g, '');
+    if (destDigits.length !== 11 && destDigits.length !== 14) {
+      destCNPJ = '';
+    }
+
+    // 5. Layout invertido (ex.: DANFEs NT 2025): os valores do quadro DESTINATÁRIO/REMETENTE são
+    // extraídos antes do rótulo, e após o rótulo ficam apenas os demais rótulos do quadro.
+    // Nesse cenário o CNPJ do destinatário está no trecho imediatamente anterior ao título.
+    if (!destCNPJ && destBlockMatch.index !== undefined) {
+      const beforeLabel = getRecipientValuesBeforeLabel(recipientTextForMatching, destBlockMatch.index);
+      const beforeCnpjs = (beforeLabel.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b|\b\d{14}\b/g) || [])
+        .map((value) => value.replace(/\D/g, ''))
+        .filter(
+          (candidate) =>
+            candidate.length === 14 &&
+            candidate !== emitIE &&
+            candidate !== destIE &&
+            !isCarrierCnpj(candidate) &&
+            !excludedRecipientCnpjs.has(candidate)
+        );
+      const nearestCnpj = beforeCnpjs[beforeCnpjs.length - 1] || '';
+
+      if (nearestCnpj) {
+        destCNPJ = nearestCnpj;
+        const beforeIEMatch = beforeLabel.match(
+          /(?:INSCRIÇÃO\s*ESTADUAL|INSCRICAO\s*ESTADUAL|INSC\.?\s*ESTADUAL|I\.E\.|IE)[^\d]{1,15}(\d{8,15})/i
+        );
+        if (!destIE && beforeIEMatch) destIE = beforeIEMatch[1].trim();
+        const resolvedBefore = resolveDestinatarioCadastro(undefined, destCNPJ);
+        if (resolvedBefore?.nome) destNome = resolvedBefore.nome;
+      }
+    }
+
     // Limpar e sanitizar nome inicial capturado
-    destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw);
+    destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
   }
 
-  // 3. Buscar CNPJ imediatamente adjacente à Data de Emissão/Saída no cabeçalho fiscal (como no layout Copersucar)
+  // 2.5 Buscar CNPJ e Razão Social em layout invertido (onde valores aparecem antes dos rótulos NOME / RAZÃO SOCIAL ou 0-Emitente/1-Destinatário)
+  if (!destNome || isInvalidRecipientName(destNome) || !destCNPJ) {
+    const precedingMatch = textFiscal.match(
+      /(?:^|\n|\r)[^\n\r]*?(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})\s+([A-ZÀ-Ú0-9\s\.\,\-\/&]{3,80}?)(?=\s*(?:\r?\n\s*)?(?:NOME\s*[\/\s]*RAZ[ÃA]O\s*SOCIAL|0\s*-\s*Emitente|1\s*-\s*Destinat[aá]rio))/i
+    );
+    if (precedingMatch) {
+      const candidateCnpj = precedingMatch[1].replace(/\D/g, '');
+      const candidateNome = precedingMatch[2].trim().replace(/[:=\-.,;]+$/, '').trim();
+      if (!isInvalidRecipientName(candidateNome) && (!destNome || isInvalidRecipientName(destNome))) {
+        destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
+      }
+      if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && !excludedRecipientCnpjs.has(candidateCnpj)) {
+        destCNPJ = candidateCnpj;
+      }
+    }
+
+    if (!destNome || isInvalidRecipientName(destNome) || !destCNPJ) {
+      const precedingRevMatch = textFiscal.match(
+        /(?:^|\n|\r)[^\n\r]*?([A-ZÀ-Ú0-9\s\.\,\-\/&]{3,80}?)\s+(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})(?=\s*(?:\r?\n\s*)?(?:NOME\s*[\/\s]*RAZ[ÃA]O\s*SOCIAL|0\s*-\s*Emitente|1\s*-\s*Destinat[aá]rio))/i
+      );
+      if (precedingRevMatch) {
+        const candidateNome = precedingRevMatch[1].trim().replace(/[:=\-.,;]+$/, '').trim();
+        const candidateCnpj = precedingRevMatch[2].replace(/\D/g, '');
+        if (!isInvalidRecipientName(candidateNome) && (!destNome || isInvalidRecipientName(destNome))) {
+          destNome = sanitizeDestinatarioNome(candidateNome, candidateCnpj, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
+        }
+        if (!destCNPJ && candidateCnpj.length === 14 && !isCarrierCnpj(candidateCnpj) && !excludedRecipientCnpjs.has(candidateCnpj)) {
+          destCNPJ = candidateCnpj;
+        }
+      }
+    }
+  }
+
+  // 3. Buscar CNPJ imediatamente adjacente à Data de Emissão/Saída no cabeçalho fiscal (como no layout Copersucar e LDC)
   if (!destCNPJ) {
     const destPos = textFiscal.search(/DESTINAT[AÁ]RIO|REMETENTE/i);
     const searchScope = destPos > 0 ? textFiscal.substring(destPos) : textFiscal;
     const dateAdjacentMatch = searchScope.match(/(?:^|\D)(\d{14}|\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2})\s+\d{2}\/\d{2}\/\d{2,4}/);
     if (dateAdjacentMatch) {
       const candidate = dateAdjacentMatch[1].replace(/\D/g, '');
-      if (candidate.length === 14 && candidate !== emitCNPJRaw && candidate !== destIE && candidate !== emitIE &&
-          !isCarrierCnpj(candidate) && candidate !== transpBlockCNPJ && candidate !== retiradaCNPJ && candidate !== entregaCNPJ) {
+      if (
+        candidate.length === 14 &&
+        candidate !== destIE &&
+        candidate !== emitIE &&
+        !isCarrierCnpj(candidate) &&
+        !excludedRecipientCnpjs.has(candidate)
+      ) {
         destCNPJ = candidate;
       }
     }
   }
 
-  // 3.5. Fallback para Cadastros Logísticos caso o destinatário esteja cadastrado no sistema
-  if (!destCNPJ && destNome) {
-    const resolved = resolveDestinatarioCadastro(destNome);
-    if (resolved && resolved.cnpj) {
-      destCNPJ = resolved.cnpj;
+  // 3.5. Fallback para Cadastros Logísticos APENAS se o destinatário NÃO for a mesma empresa do emitente
+  // Se for a mesma empresa/grupo (ex: filial/transferência/formação de lote), o CNPJ deve ser emitCNPJRaw, NUNCA inventar outra filial aleatória de cadastros!
+  if (!destCNPJ && destNome && !isInvalidRecipientName(destNome)) {
+    const isSameEntityName = emitNome && (
+      destNome.toUpperCase().includes(emitNome.toUpperCase()) ||
+      emitNome.toUpperCase().includes(destNome.toUpperCase()) ||
+      (/LOUIS\s*DREYFUS|LDC\b/i.test(destNome) && /LOUIS\s*DREYFUS|LDC\b/i.test(emitNome)) ||
+      (/CARGILL/i.test(destNome) && /CARGILL/i.test(emitNome))
+    );
+    if (isSameEntityName && emitCNPJRaw) {
+      destCNPJ = emitCNPJRaw;
+    } else {
+      const resolved = resolveDestinatarioCadastro(destNome);
+      if (resolved && resolved.cnpj) {
+        destCNPJ = resolved.cnpj;
+      }
+    }
+  } else if (destCNPJ && (!destNome || isInvalidRecipientName(destNome))) {
+    const resolved = resolveDestinatarioCadastro(undefined, destCNPJ);
+    if (resolved && resolved.nome) {
+      destNome = resolved.nome;
     }
   }
 
   // 4. Verificar se há destinatário distinto explicitamente identificado na nota
   const hasDistinctDest = Boolean(
     destNome &&
+    !isInvalidRecipientName(destNome) &&
     destNome !== 'Não informado' &&
     destNome !== 'DESTINATÁRIO NÃO IDENTIFICADO' &&
     destNome.length > 3 &&
@@ -661,7 +861,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
      (destCNPJ && emitCNPJRaw && (destCNPJ === emitCNPJRaw || destCNPJ.slice(0, 8) === emitCNPJRaw.slice(0, 8))));
 
   if (isSameEntityOrMissing && emitNome) {
-    if (!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') {
+    if (!destNome || isInvalidRecipientName(destNome) || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') {
       destNome = emitNome.toUpperCase();
     }
     if (!destCNPJ || isCarrierCnpj(destCNPJ) || destCNPJ === retiradaCNPJ || destCNPJ === entregaCNPJ) {
@@ -674,7 +874,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   }
 
   // Sanitização final com fallback do emitente garantido apenas quando não há destinatário
-  destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw);
+  destNome = sanitizeDestinatarioNome(destNome, destCNPJ, textFiscal, emitNome, emitCNPJRaw, excludedRecipientCnpjs);
 
   if ((!destNome || destNome === 'Não informado') && emitNome) {
     destNome = emitNome.toUpperCase();
@@ -703,7 +903,8 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   let prodUCom = 'KG';
   let prodCodigo = '000000000020000011';
   let prodCFOP = '5504';
-  let prodNCM = '17011400';
+  let prodNCM = '';
+  let prodNome = '';
 
   // Valor Total da Nota
   const vNFMatch = cleanedText.match(/(?:VALOR TOTAL DA NOTA|VALOR TOTAL DOS PRODUTOS|VALOR TOTAL)[^\d]{1,20}(\d[\d\.]*,\d{2})/i);
@@ -810,10 +1011,31 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     }
   }
 
-  // 2. Extração Específica de Linhas de Produto na DANFE inteira
+  // 2. Extração da descrição e do NCM apenas na seção de produtos
   // Busca 1: Linha completa de produto com código, descrição, NCM, CFOP, Unidade, Quantidade, Valor Unitário, Valor Total
   // Ex: "2P ACUCAR VHP 17011400 5504 TON 47,02 1.557,99 73.256,73"
   // Ex: "2P ACUCAR VHP 17011400 041 5504 TON 47,62 1.557,99 74.191,53"
+  const productSection = extractDanfeProductSection(text);
+  const productRowPattern = /(?:([A-Z0-9]{1,20})\s+)?([A-ZÀ-Ú0-9\s\.\,\-\/\*]{3,60}?)\s+(\d{4}\.?\d{2}\.?\d{2}|\d{8})\s+(?:\d{2,4}\s+)?(\d{4})\s+(TON|TONELADA|TONELADAS|KG|KGS|QUILOGRAMA|SC|SAC|SACO|SACOS|UN|UND|UNID|UNIDADE|TO|T)\s+(\d{1,3}(?:\.\d{3})+,\d{1,4}|\b\d+,\d{1,4}\b|\b\d{1,3}(?:\.\d{3})+\b|\b\d+\.\d{1,4}\b)(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?/i;
+  const productRowMatch = productSection
+    .split(/[\r\n]+/)
+    .map((line) => line.trim().match(productRowPattern))
+    .find(Boolean);
+  if (productRowMatch) {
+    if (productRowMatch[1]) prodCodigo = productRowMatch[1].trim();
+    prodNome = productRowMatch[2].trim();
+    prodNCM = productRowMatch[3].replace(/\./g, '').trim();
+    prodCFOP = productRowMatch[4].trim();
+    const unit = productRowMatch[5].trim().toUpperCase();
+    prodUCom = (unit.startsWith('TON') || unit === 'TO' || unit === 'T') ? 'TON' : unit;
+    prodQCom = parseFloat(cleanNumeric(productRowMatch[6]));
+    if (productRowMatch[8]) {
+      const total = parseFloat(cleanNumeric(productRowMatch[8]));
+      if (total > 0) prodVProd = total;
+    }
+  }
+
+  // Retém a extração de quantidades para layouts de PDF que quebram a linha do item.
   const lines = cleanedText.split(/[\r\n]+/);
   for (const line of lines) {
     const trimmedLine = line.trim();
@@ -823,7 +1045,6 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     const rowMatch = trimmedLine.match(/(?:([A-Z0-9]{1,20})\s+)?([A-ZÀ-Ú0-9\s\.\,\-\/\*]{3,60}?)\s+(\d{4}\.?\d{2}\.?\d{2}|\d{8})\s+(?:\d{2,4}\s+)?(\d{4})\s+(TON|TONELADA|TONELADAS|KG|KGS|QUILOGRAMA|SC|SAC|SACO|SACOS|UN|UND|UNID|UNIDADE|TO|T)\s+(\d{1,3}(?:\.\d{3})+,\d{1,4}|\b\d+,\d{1,4}\b|\b\d{1,3}(?:\.\d{3})+\b|\b\d+\.\d{1,4}\b)(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?(?:\s+(\d{1,3}(?:\.\d{3})+,\d{2,4}|\b\d+,\d{2,4}\b))?/i);
     if (rowMatch) {
       if (rowMatch[1]) prodCodigo = rowMatch[1].trim();
-      if (rowMatch[3]) prodNCM = rowMatch[3].replace(/\./g, '').trim();
       if (rowMatch[4]) prodCFOP = rowMatch[4].trim();
       if (rowMatch[5]) {
         const u = rowMatch[5].trim().toUpperCase();
@@ -924,23 +1145,24 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
   const prodVUnCom = prodQCom > 0 ? Number((prodVProd / prodQCom).toFixed(4)) : prodVProd;
 
   // Produto Nome
-  let prodNome = 'ACUCAR BRUTO VHP';
   const textUpper = text.toUpperCase();
-  if (textUpper.includes('CRISTAL')) {
-    prodNome = 'ACUCAR CRISTAL VHP';
-  } else if (textUpper.includes('ACUCAR') || textUpper.includes('AÇÚCAR') || textUpper.includes('ACUCAR BRUTO') || textUpper.includes('VHP')) {
-    prodNome = 'ACUCAR BRUTO, DE CANA, SEM ADICAO DE AROMATIZANTES OU DE CORANTES, TIPO VHP';
-  } else if (textUpper.includes('SOJA')) {
-    prodNome = 'SOJA EM GRAOS';
-  } else if (textUpper.includes('MILHO')) {
-    prodNome = 'MILHO EM GRAOS';
-  } else if (textUpper.includes('FARELO')) {
-    prodNome = 'FARELO DE SOJA';
+  if (!prodNCM) {
+    const ncmMatch = productSection.match(/\b(\d{4}[.\s-]?\d{2}[.\s-]?\d{2}|\d{8})\b/i);
+    if (ncmMatch?.[1]) prodNCM = ncmMatch[1].replace(/\D/g, '');
   }
-
-  prodNCM = '17011400';
-  if (prodNome.includes('SOJA')) prodNCM = '12019000';
-  if (prodNome.includes('MILHO')) prodNCM = '10059010';
+  if (!prodNome && prodNCM) {
+    const ncmPosition = productSection.indexOf(prodNCM);
+    const textBeforeNcm = productSection.slice(0, ncmPosition);
+    const candidateLine = textBeforeNcm.split(/[\r\n]+/).reverse().find((line) => {
+      const cleanLine = line.trim();
+      return cleanLine.length > 0 &&
+        !/C[ÓO]D\.?\s*PRODUTO|DESCRI[CÇ][AÃ]O|NCM\s*\/?\s*SH|CST|CFOP|UN\.?\s|QTD\.?|VALOR|AL[IÍ]Q/i.test(cleanLine) &&
+        !/^[A-Z0-9]{1,20}$/i.test(cleanLine)
+    })?.trim()
+    if (candidateLine) {
+      prodNome = candidateLine.replace(/^(?=[A-Z0-9]*\d)[A-Z0-9]{1,20}\s+/i, '').trim()
+    }
+  }
 
   prodCFOP = '5504';
   const cfopMatch = text.match(/\b(5504|5502|6505|5505|5102|6102|5905|6905)\b/);
@@ -987,16 +1209,15 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
 
   // Locais
   let infCpl = '';
-  const infMatch = text.match(/(?:INFORMAÇÕES COMPLEMENTARES|INFORMACÕES COMPLEMENTARES|INFORMACOES COMPLEMENTARES|DADOS ADICIONAIS|Inf\. Contribuinte:?)([\s\S]+)/i);
+  const infMatch = text.match(/(?:INFORMAÇÕES COMPLEMENTARES|INFORMACÕES COMPLEMENTARES|INFORMACOES COMPLEMENTARES|DADOS ADICIONAIS|Inf\. Contribuinte:?)(?:\s*RESERVADO AO FISCO)?([\s\S]*?)(?=\b(?:DCL|DOCUMENTO DE CARGA|ROMANEIO|NOTAS FISCAIS CARREGADAS|TICKET DE PESAGEM)\b|$)/i);
   if (infMatch) {
     infCpl = infMatch[1].replace(/\s+/g, ' ').trim();
-  } else {
-    infCpl = text.length > 3000 ? text.slice(-3000).replace(/\s+/g, ' ').trim() : text.replace(/\s+/g, ' ').trim();
   }
 
-  const terminalEntrega = extractTerminalEntrega(text);
-  const transbordo = extractTransbordo(text);
+  const terminalEntrega = extractTerminalEntrega(text, infCpl);
+  const transbordoCadastro = resolveCustomTransbordoByCnpjInText(text);
   const retirada = extractRetirada(text);
+  const emission = extractDanfeDataEmissao(text, chave);
 
   const parserData: ParsedNFeData = {
     chave,
@@ -1006,7 +1227,8 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     cNF,
     cDV,
     natOp,
-    dhEmi: new Date().toISOString().split('T')[0] + 'T12:00:00-03:00',
+    dhEmi: emission.dhEmi,
+    dataEmissao: emission.dataEmissao,
     emitCNPJ: emitCNPJFormatted,
     emitNome,
     emitFant: emitNome,
@@ -1029,7 +1251,7 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     destIE: destIE || emitIE || '',
     prodCodigo: prodCodigo || '000000000020000011',
     prodNome,
-    prodNCM: prodNCM || '17011400',
+    prodNCM: prodNCM || '',
     prodCFOP: prodCFOP || '5504',
     prodUCom: prodUCom || 'KG',
     prodQCom,
@@ -1055,7 +1277,8 @@ export function parseDanfeText(text: string, defaultFileName: string = '', force
     transpPesoB: transpPesoBStr || transpPesoLStr || (prodQCom > 0 ? (prodUCom === 'TON' ? (prodQCom * 1000).toLocaleString('pt-BR', { minimumFractionDigits: 2 }) : prodQCom.toString()) : ''),
     infCpl,
     terminalEntrega,
-    transbordo,
+    transbordo: transbordoCadastro?.nome || '',
+    transbordoCnpj: transbordoCadastro?.cnpj || '',
     retirada,
     rawSnippet: cleanedText.length > 2500 ? cleanedText.substring(0, 2500) : cleanedText,
   };
@@ -1272,8 +1495,8 @@ export function extractDataFromXML(xml: string, fileName: string): ParsedNFeData
   const transpPesoL = getTagValue('pesoL');
   const transpPesoB = getTagValue('pesoB');
 
-  let terminalEntrega = extractTerminalEntrega(infCpl || xml);
-  let transbordo = extractTransbordo(infCpl || xml);
+  let terminalEntrega = extractTerminalEntrega(infCpl || xml, infCpl);
+  const transbordoCadastro = resolveCustomTransbordoByCnpjInText(xml);
   let retirada = extractRetirada(infCpl || xml);
 
   return {
@@ -1333,164 +1556,175 @@ export function extractDataFromXML(xml: string, fileName: string): ParsedNFeData
     transpPesoB,
     infCpl,
     terminalEntrega,
-    transbordo,
+    transbordo: transbordoCadastro?.nome || '',
+    transbordoCnpj: transbordoCadastro?.cnpj || '',
     retirada
   };
 }
 
-function extractTerminalEntrega(text: string): string {
-  if (!text) return '';
+function extractTerminalEntrega(_text: string, infCpl?: string): string {
+  // A busca do terminal e limitada ao campo de Informacoes Complementares /
+  // Dados Adicionais. O texto de DCL, DANFE ou documento completo nao participa.
+  const sourceForTerminal = infCpl || '';
+  const explicitTerminal = getExplicitGuarujaTerminalCode(sourceForTerminal);
+  if (explicitTerminal) {
+    return explicitTerminal;
+  }
 
-  // 1. Prioridade Máxima: Extração direta da Seção de Entrega (ALFANDEGADO: / ENTREGA: / LOCAL DE ENTREGA:)
-  const fromDeliveryRule = extractTerminalFromDeliveryRule(text);
+  // 2. Caso não encontre TEG nem TEAG, extração mecânica pelas até 15 palavras após expressões de entrega/alfandegado
+  const fromDeliveryRule = extractTerminalFromDeliveryRule(sourceForTerminal);
   if (fromDeliveryRule) {
     return fromDeliveryRule;
   }
-
-  // 2. ULTRAFERTIL (Prioridade Máxima se presente no documento)
-  if (isUltrafertil(text)) {
-    return 'ULTRAFERTIL';
-  }
-
-  // 3. Verificação por códigos explícitos de terminais (TEAG e TEG sem atalhos indiretos)
-  const explicitTerminalCode = getExplicitGuarujaTerminalCode(text);
-  if (explicitTerminalCode === 'TEAG') return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA';
-  if (explicitTerminalCode === 'TEG') return 'TEG - TERMINAL EXPORTADOR DO GUARUJA';
-
-  const uppercase = text.toUpperCase();
-
-  // 4. Verificação por nomes ou CNPJs explícitos de outros terminais conhecidos
-  if (/\bTES\b/i.test(text) || uppercase.includes('TERMINAL EXPORTADOR DE SANTOS') || uppercase.includes('TES TERMINAL') || uppercase.includes('18.845.076/0001-83') || text.includes('18845076000183')) {
-    return 'TES - TERMINAL EXPORTADOR DE SANTOS';
-  }
-  if (/\bTGG\b/i.test(text) || uppercase.includes('TERMINAL DE GRAIS DO GUARUJA') || uppercase.includes('TERMINAL DE GRAOS DO GUARUJA')) {
-    return 'TGG - TERMINAL DE GRAIS DO GUARUJA';
-  }
-  if (/\bTAC\b/i.test(text) || uppercase.includes('TERMINAL DE ARMAZENS')) {
-    return 'TAC - TERMINAL DE ARMAZENS';
-  }
-  if (/\bCLI\b/i.test(text) || uppercase.includes('CORREDOR LOGISTICO INTEGRADO')) {
-    return 'CLI - CORREDOR LOGISTICO INTEGRADO';
-  }
-  if (uppercase.includes('SANTOS BRASIL')) return 'SANTOS BRASIL';
-  if (uppercase.includes('DP WORLD')) return 'DP WORLD SANTOS';
-  if (uppercase.includes('ECOPORTO')) return 'ECOPORTO SANTOS';
-  if (uppercase.includes('BTP') || uppercase.includes('BRASIL TERMINAL PORTUARIO')) return 'BTP - BRASIL TERMINAL PORTUARIO';
-  if (uppercase.includes('TIPLAM')) return 'TIPLAM - TERMINAL INTEGRADO';
-
-  return '';
-}
-
-function getKnownTransbordo(str: string): string | null {
-  if (!str) return null;
-  const upper = str.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-  if (upper.includes('NOVA AGRI') || upper.includes('NOVAAGRI') || upper.includes('NOVA-AGRI')) {
-    if (upper.includes('ALTO TAQUARI')) return 'NOVA AGRI - ALTO TAQUARI';
-    return 'NOVA AGRI';
-  }
-  if (upper.includes('PRADOPOLIS') || upper.includes('PRADOPOLIS-SP') || upper.includes('PRADOPOLIS - SP')) return 'PRADOPOLIS';
-  if (upper.includes('ALTO TAQUARI')) return 'ALTO TAQUARI';
-  if (upper.includes('ALTO ARAGUAIA') || (upper.includes('ARAGUAIA') && !upper.includes('ARAGUARI'))) return 'ALTO ARAGUAIA';
-  if (upper.includes('RONDONOPOLIS')) {
-    return (upper.includes('RUMO') || upper.includes('MALHA') || upper.includes('TRANSBORDO')) ? 'RONDONOPOLIS (RUMO)' : 'RONDONOPOLIS';
-  }
-  if (upper.includes('RIO VERDE')) return 'RIO VERDE';
-  if (upper.includes('DOM AQUINO')) return 'DOM AQUINO';
-  if (upper.includes('ITURAMA')) return 'ITURAMA';
-  if (upper.includes('ITIQUIRA')) return 'ITIQUIRA';
-  if (upper.includes('UBERLANDIA')) return 'UBERLANDIA';
-  if (upper.includes('SAO SIMAO')) return 'SAO SIMAO';
-  if (upper.includes('CHAPADAO DO SUL')) return 'CHAPADAO DO SUL';
-  if (upper.includes('INOCENCIA')) return 'INOCENCIA';
-  if (upper.includes('RIO PRETO') || upper.includes('SAO JOSE DO RIO PRETO')) return 'RIO PRETO';
-  if (upper.includes('GUARA')) return 'GUARA';
-  if (upper.includes('PEDERNEIRAS')) return 'PEDERNEIRAS (RUMO)';
-  if (upper.includes('ARAGUARI')) return 'ARAGUARI (VLI)';
-  if (upper.includes('UBERABA') || upper.includes('TIUB')) return 'UBERABA';
-  if (upper.includes('COMPANHIA AUXILIAR') || upper.includes('CIA AUXILIAR')) return 'COMPANHIA AUXILIAR DE ARMAZENS GERAIS';
-
-  return null;
-}
-
-function extractTransbordo(text: string): string {
-  if (!text) return '';
-  const uppercase = text.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-
-  // 1. Isolar bloco de Informações Complementares / Dados Adicionais se existir
-  let infCpl = text;
-  const infMatch = text.match(/(?:INFORMAÇÕES COMPLEMENTARES|INFORMACÕES COMPLEMENTARES|INFORMACOES COMPLEMENTARES|DADOS ADICIONAIS|Inf\. Contribuinte:?)([\s\S]+)/i);
-  if (infMatch) {
-    infCpl = infMatch[1];
-  }
-
-  // 2. Procurar por trechos específicos perto das palavras-chave indicadas (CIDADE:, ALFANDEGADO, ALFADEGADO, LOCAL DE TRANSBORDO, TRANSBORDO, LOCAL DE ENTREGA, ENTREGA)
-  const transbordoKeywordsRegex = /(?:TRANSBORDO|ALFANDEGADO|ALFADEGADO|CIDADE DE TRANSBORDO|LOCAL DE TRANSBORDO|LOCAL DE ENTREGA|TERMINAL DE ENTREGA|RECINTO ALFANDEGADO|RECINTO ALFADEGADO|ENTREGA EM|CIDADE\s*:)\s*[:=-]?\s*([\s\S]{1,300})/gi;
-
-  let match: RegExpExecArray | null;
-  // Procurar primeiro nas informações complementares
-  while ((match = transbordoKeywordsRegex.exec(infCpl)) !== null) {
-    const chunk = match[1];
-    const known = getKnownTransbordo(chunk);
-    if (known) return known;
-  }
-
-  // 3. Se não encontrou nos trechos de palavras-chave do infCpl, verificar se há um local conhecido em infCpl inteiro
-  const knownInInf = getKnownTransbordo(infCpl);
-  if (knownInInf) return knownInInf;
-
-  // 4. Procurar nas palavras-chave no texto total
-  transbordoKeywordsRegex.lastIndex = 0;
-  while ((match = transbordoKeywordsRegex.exec(text)) !== null) {
-    const chunk = match[1];
-    const known = getKnownTransbordo(chunk);
-    if (known) return known;
-  }
-
-  // 5. Se houver menção explícita após palavas-chave sem local pré-mapeado, extrair texto limpo
-  const explicitMatch = infCpl.match(/(?:SOFRERA\s+TRANSBORDO|MERCADORIA\s+SOFRERA\s+TRANSBORDO|LOCAL\s+DE\s+TRANSBORDO|LOCAL\s+TRANSBORDO|TRANSBORDO\s+NA|TRANSBORDO\s+EM|TRANSBORDO\s+DE|TRANSBORDO\s+NO|TRANSBORDO|RECINTO\s+ALFANDEGADO|RECINTO\s+ALFADEGADO|ALFANDEGADO|ALFADEGADO|LOCAL\s+DE\s+ENTREGA)\s*[:=-]?\s*([\s\S]{1,300})/i);
-
-  if (explicitMatch && explicitMatch[1]) {
-    let chunk = explicitMatch[1].trim();
-    chunk = chunk.replace(/^(?:EM|DE|NA|NO|SERA|SERÁ|MERCADORIA|CIDADE)\s*[:=-]?\s*/i, '');
-
-    const stopKeywords = [
-      "TERMINAL", "ENTREGA", "RETIRADA", "PLACA", "MOTORISTA", "CONTRATO",
-      "DESTINO", "CNPJ", "CPF", "OBS", "VALOR", "PESO", "QTD", "QUANTIDADE",
-      "TICKET", "NAVIO", "SAFRA", "PEDIDO", "NOTA FISCAL", "CHAVE", "DATA", "CEP", "IE", "RECINTO", "EMITENTE", "DESTINATARIO"
-    ];
-    for (const kw of stopKeywords) {
-      const idx = chunk.toUpperCase().indexOf(kw);
-      if (idx > 0) {
-        chunk = chunk.substring(0, idx).trim();
-      }
-    }
-
-    const words = chunk.split(/\s+/).filter(Boolean).slice(0, 10);
-    let val = words.join(' ').replace(/[:=\-.,;]+$/, '').trim();
-    if (val.length > 2 && !/^\d+$/.test(val) && !['NÃO', 'NAO', 'DE', 'EM', 'SP', 'MT', 'MS', 'GO', 'MG', 'PR'].includes(val.toUpperCase())) {
-      if (uppercase.includes('RUMO') || uppercase.includes('MALHA NORTE')) {
-        return val.toUpperCase().includes('RUMO') ? val : `${val} (RUMO)`;
-      }
-      if (uppercase.includes('VLI')) {
-        return val.toUpperCase().includes('VLI') ? val : `${val} (VLI)`;
-      }
-      return val;
-    }
-  }
-
-  // 6. Fallback final: verificar se qualquer local conhecido de transbordo aparece no texto todo
-  const knownGlobal = getKnownTransbordo(text);
-  if (knownGlobal) return knownGlobal;
 
   return '';
 }
 
 function extractRetirada(text: string): string {
   if (!text) return '';
+  const blockMatch = text.match(
+    /INF\.?\s*LOCAL\s*(?:DE\s*)?RETIRADA[\s\S]{0,60}?NOME\s*[\/\s]*RAZ[ÃA]O\s*SOCIAL\s+([A-ZÀ-Ú][A-ZÀ-Ú0-9\s\.\-&]{2,60}?)(?=\s*(?:CNPJ|CPF|INSCRI|ENDERE|CEP|MUNIC))/i
+  );
+  if (blockMatch && blockMatch[1]) {
+    return blockMatch[1].replace(/\s+/g, ' ').trim();
+  }
   const match = text.match(/(?:LOCAL DE RETIRADA|RETIRADA EM|RETIRADA)\s*[:=-]?\s*([^;\n\r\.]+)/i);
   if (match && match[1]) {
     return match[1].trim();
   }
   return '';
+}
+
+/**
+ * Normaliza uma data no formato brasileiro para DD/MM/AAAA.
+ */
+export function normalizeDateString(raw: string): string {
+  if (!raw) return '';
+  const clean = raw.trim();
+  const parts = clean.split('/');
+  if (parts.length === 3) {
+    const d = parts[0].padStart(2, '0');
+    const m = parts[1].padStart(2, '0');
+    let y = parts[2];
+    if (y.length === 2) {
+      y = parseInt(y, 10) < 50 ? '20' + y : '19' + y;
+    }
+    return `${d}/${m}/${y}`;
+  }
+  return clean;
+}
+
+/**
+ * Converte data DD/MM/AAAA para formato SEFAZ ISO: YYYY-MM-DDTHH:mm:ss-03:00.
+ */
+export function convertDateToDhEmi(dateStr: string, timeStr?: string): string {
+  const norm = normalizeDateString(dateStr);
+  const parts = norm.split('/');
+  if (parts.length === 3) {
+    const [d, m, y] = parts;
+    let t = '12:00:00';
+    if (timeStr && /^\d{2}:\d{2}(?::\d{2})?$/.test(timeStr.trim())) {
+      const tClean = timeStr.trim();
+      t = tClean.length === 5 ? `${tClean}:00` : tClean;
+    }
+    return `${y}-${m}-${d}T${t}-03:00`;
+  }
+  return '';
+}
+
+/**
+ * Extrai a data de emissão real contida no texto do DANFE.
+ * Prioriza padrões explícitos como 'EMISSÃO: DD/MM/AAAA', cabeçalhos de data de emissão,
+ * dados do destinatário, e validação contra o AAMM da Chave de Acesso (44 dígitos).
+ */
+export function extractDanfeDataEmissao(text: string, chave?: string): { dataEmissao: string; dhEmi: string } {
+  if (!text) text = '';
+
+  let foundDate = '';
+  let foundTime = '';
+
+  // 1. Padrão explícito EMISSÃO: DD/MM/AAAA (comum no topo de DANFEs e canhotos)
+  const mEmissao = text.match(/(?:EMISS[ÃA]O|DT\.?\s*EMISS[ÃA]O|DATA\s*(?:DA|DE)?\s*EMISS[ÃA]O)\s*[:=-]?\s*(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i)
+    || text.match(/(?:EMISS[ÃA]O|DT\.?\s*EMISS[ÃA]O|DATA\s*(?:DA|DE)?\s*EMISS[ÃA]O)\s*[:=-]?\s*(\d{2}\/\d{2}\/\d{2})\b(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i);
+  if (mEmissao) {
+    foundDate = normalizeDateString(mEmissao[1]);
+    if (mEmissao[2]) foundTime = mEmissao[2];
+  }
+
+  // 2. Cabeçalho 'DATA DA EMISSÃO' seguido de data nas linhas subsequentes
+  if (!foundDate) {
+    const mDataHeader = text.match(/DATA\s*(?:DA|DE)?\s*EMISS[ÃA]O[\s\S]{0,120}?(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i)
+      || text.match(/DATA\s*(?:DA|DE)?\s*EMISS[ÃA]O[\s\S]{0,120}?(\d{2}\/\d{2}\/\d{2})\b(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i);
+    if (mDataHeader) {
+      foundDate = normalizeDateString(mDataHeader[1]);
+      if (mDataHeader[2]) foundTime = mDataHeader[2];
+    }
+  }
+
+  // 3. Destinatário: CNPJ seguido de Data de Emissão (típico da caixa DESTINATÁRIO/REMETENTE)
+  if (!foundDate) {
+    const mCnpjDate = text.match(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\s+(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i)
+      || text.match(/\b\d{14}\s+(\d{2}\/\d{2}\/\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i)
+      || text.match(/\b\d{14}\s+(\d{2}\/\d{2}\/\d{2})\b(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/i);
+    if (mCnpjDate) {
+      foundDate = normalizeDateString(mCnpjDate[1]);
+      if (mCnpjDate[2]) foundTime = mCnpjDate[2];
+    }
+  }
+
+  // 4. Verificação autoritativa com base na Chave de Acesso (SEFAZ: posições 2..6 correspondem a AAMM)
+  if (chave && chave.length === 44) {
+    const aa = chave.substring(2, 4);
+    const mm = chave.substring(4, 6);
+    const fullYear = parseInt(aa, 10) < 50 ? '20' + aa : '19' + aa;
+
+    // Se já encontramos uma data, verificar se o mês e ano batem com a chave
+    if (foundDate) {
+      const parts = foundDate.split('/');
+      if (parts.length === 3) {
+        const foundM = parts[1];
+        const foundY = parts[2];
+        if (foundM === mm && foundY === fullYear) {
+          const dhEmi = convertDateToDhEmi(foundDate, foundTime);
+          return { dataEmissao: foundDate, dhEmi };
+        }
+      }
+    }
+
+    // Se a data encontrada não bate com a chave ou não encontramos, procurar especificamente por DD/MM/AAAA com MM e AAAA da chave
+    const regexKeyDate = new RegExp(`\\b(\\d{2})\\/${mm}\\/${fullYear}\\b(?:\\s+(\\d{2}:\\d{2}(?::\\d{2})?))?`);
+    const mKeyDate = text.match(regexKeyDate);
+    if (mKeyDate) {
+      const date = `${mKeyDate[1]}/${mm}/${fullYear}`;
+      const dhEmi = convertDateToDhEmi(date, mKeyDate[2]);
+      return { dataEmissao: date, dhEmi };
+    }
+
+    const regexKeyDate2 = new RegExp(`\\b(\\d{2})\\/${mm}\\/${aa}\\b(?:\\s+(\\d{2}:\\d{2}(?::\\d{2})?))?`);
+    const mKeyDate2 = text.match(regexKeyDate2);
+    if (mKeyDate2) {
+      const date = `${mKeyDate2[1]}/${mm}/${fullYear}`;
+      const dhEmi = convertDateToDhEmi(date, mKeyDate2[2]);
+      return { dataEmissao: date, dhEmi };
+    }
+
+    // Se nenhuma data com o dia foi achada, mas a chave é válida, a emissão ocorreu naquele mês/ano da chave
+    const fallbackDate = `01/${mm}/${fullYear}`;
+    return { dataEmissao: fallbackDate, dhEmi: convertDateToDhEmi(fallbackDate) };
+  }
+
+  if (foundDate) {
+    return { dataEmissao: foundDate, dhEmi: convertDateToDhEmi(foundDate, foundTime) };
+  }
+
+  // Fallback seguro: hoje
+  const today = new Date();
+  const d = String(today.getDate()).padStart(2, '0');
+  const m = String(today.getMonth() + 1).padStart(2, '0');
+  const y = today.getFullYear();
+  const defaultDate = `${d}/${m}/${y}`;
+  return {
+    dataEmissao: defaultDate,
+    dhEmi: `${y}-${m}-${d}T12:00:00-03:00`,
+  };
 }

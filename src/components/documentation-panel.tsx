@@ -272,7 +272,7 @@ export function DocumentationPanel() {
                     Importar Arquivos de Notas
                   </h4>
                   <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-                    Arraste seus PDFs de DANFE, arquivos XML ou arquivos ZIP contendo várias notas fiscais. O parser processará os dados em segundo plano com suporte a paralelismo de alta velocidade.
+                    Arraste seus PDFs de DANFE, arquivos XML ou arquivos ZIP contendo várias notas fiscais. Ao iniciar o processamento, informe a composição e selecione RUMO, VLI ou MRS. Para PDFs da RUMO, o transbordo é identificado pelo CNPJ do Expedidor no DCL; VLI e MRS mantêm a identificação atual.
                   </p>
                 </div>
 

@@ -1,43 +1,56 @@
 export type GuarujaTerminalCode = 'TEAG' | 'TEG'
 
-export function isUltrafertil(text: string): boolean {
-  if (!text) return false
-  const upper = text.toUpperCase()
-  return (
-    /ULTRAFERTIL|ULTRAF[EÉ]RTIL/i.test(upper) ||
-    upper.includes('02.476.026/0008-02') ||
-    upper.includes('02476026000802') ||
-    upper.includes('633174875112') ||
-    upper.includes('633.174.875.112')
-  )
+/**
+ * Desativado: o sistema não classifica mais por CNPJ, Ultrafertil, cidade ou conciliação.
+ */
+export function isUltrafertil(_text: string): boolean {
+  return false
 }
 
 /**
- * Extrai o terminal de entrega a partir das seções explícitas de entrega da DANFE/NF-e:
- * - INFORMAÇÕES DO LOCAL DE ENTREGA
- * - RECINTO ALFANDEGADO / ALFANDEGADO / MERC. ENTR. ARM. ALFANDEGADO
- * - LOCAL DE ENTREGA / DESCARGA NO RECINTO / TERMINAL DE ENTREGA / ENTREGA:
+ * Busca explicitamente a palavra TEG ou TEAG nas informações complementares da nota
+ * antes de recorrer às expressões de entrega/alfandegado.
+ */
+export function getExplicitGuarujaTerminalCode(text: string): GuarujaTerminalCode | null {
+  if (!text) return null
+  const normalized = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  const match = normalized.match(/(?:^|[^A-Z0-9])(TEAG|TEG)(?=$|[^A-Z0-9])/i)
+  if (match && match[1]) {
+    return match[1].toUpperCase() as GuarujaTerminalCode
+  }
+  return null
+}
+
+/**
+ * Extrai o terminal de entrega de forma 100% mecânica:
+ * Busca estritamente pelas até 15 palavras imediatamente após:
+ * - "alfandegado"
+ * - "afadegado"
+ * - "entrega:" (e variações como "entrega em", "local de entrega", "terminal de entrega", "descarga no recinto", etc.)
  * 
- * Regra: Trazer até as 15 primeiras palavras após a palavra ENTREGA, ALFANDEGADO, RECINTO, etc.
- * Sem qualquer atalho forçado para TEG ou TEAG!
+ * O sistema NÃO classifica mais por TEG/TEAG, CNPJ, cidade ou conciliação.
+ * O texto extraído mecanicamente É o valor do terminal.
  */
 export function extractTerminalFromDeliveryRule(text: string): string | null {
   if (!text) return null
 
-  // 1. Seção estruturada de local de entrega
-  const regex = /(?:INFORMA[ÇC][ÕO]ES\s+DO\s+LOCAL\s+DE\s+ENTREGA|LOCAL\s+DE\s+ENTREGA|RECINTO\s+ALFANDEGADO|RECINTO\s+ALFADEGADO|\bALFANDEGADO\b|\bALFADEGADO\b|MERC\.?\s*ENTR\.?\s*ARM\.?\s*ALFANDEGADO|DESCARGA\s+NO\s+RECINTO|TERMINAL\s+DE\s+ENTREGA|TERMINAL\s+ENTREGA|\bENTREGA\s+EM\b|\bENTREGA\s*[:=-])\s*[:=-]?\s*([\s\S]{1,500})/i
+  const regex = /(?:INFORMA[ÇC][ÕO]ES\s+DO\s+LOCAL\s+DE\s+ENTREGA|LOCAL\s+(?:DE\s+|DA\s+|DO\s+)?DESCARGA\s+FINAL|DESCARGA\s+FINAL|LOCAL\s+(?:DE\s+|DA\s+|DO\s+)?DESCARGA|LOCAL\s+DE\s+ENTREGA|RECINTO\s+ALFANDEGADO|RECINTO\s+AFADEGADO|\bALFANDEGADO\b|\bAFADEGADO\b|MERC\.?\s*ENTR\.?\s*ARM\.?\s*ALFANDEGADO|DESCARGA\s+NO\s+RECINTO|TERMINAL\s+(?:DE\s+)?ENTREGA|\bENTREGAR?\s+(?:EM|NO|NA)\b|\bENTREGA\s*[:=-])\s*[:=-]?\s*([\s\S]{1,500})/i
 
   const match = text.match(regex)
   if (!match || !match[1]) return null
 
   let chunk = match[1].trim()
-  chunk = chunk.replace(/^(?:\b(?:EM|DE|NO|NA|SERA|SERÁ|RECINTO|ALFANDEGADO|ALFADEGADO|EMPRESA)\b\s*[:=-]?\s*)+/i, '')
+
+  // Remove conectivos e rótulos de cabeçalho imediatos após o marcador
+  chunk = chunk.replace(/^(?:\b(?:EM|DE|NO|NA|SERA|SERÁ|RECINTO|ALFANDEGADO|AFADEGADO|EMPRESA)\b\s*[:=-]?\s*)+/i, '')
   chunk = chunk.replace(/^(?:NOME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|ME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|RAZ[ÃA]O\s*SOCIAL|NOME|EMPRESA)\s*[:=-]?\s*/i, '').trim()
 
-  if (isUltrafertil(chunk)) {
-    return 'ULTRAFERTIL'
-  }
+  // O nome do local pode ser seguido de CNPJ, inscrição estadual e endereço.
+  // Encerrar o terminal no início desses dados evita devolver também o CNPJ.
+  chunk = chunk.replace(/\s*[-–—]\s*\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}.*$/i, '').trim()
+  chunk = chunk.replace(/\s+\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}.*$/i, '').trim()
 
+  // Palavras de parada que encerram o bloco do terminal
   const stopKeywords = [
     'TRANSBORDO', 'RETIRADA', 'PLACA', 'MOTORISTA', 'CONTRATO',
     'DESTINO', 'CNPJ', 'CPF', 'OBS', 'VALOR', 'PESO', 'QTD', 'QUANTIDADE',
@@ -45,59 +58,24 @@ export function extractTerminalFromDeliveryRule(text: string): string | null {
   ]
 
   for (const kw of stopKeywords) {
-    const idx = chunk.toUpperCase().indexOf(kw)
-    if (idx > 0) {
-      chunk = chunk.substring(0, idx).trim()
+    const rx = new RegExp(`\\b${kw}\\b`, 'i')
+    const sm = chunk.match(rx)
+    if (sm && sm.index !== undefined && sm.index > 0) {
+      chunk = chunk.substring(0, sm.index).trim()
     }
   }
 
+  // Pega estritamente até as primeiras 15 palavras imediatamente após o marcador
   const words = chunk.split(/\s+/).filter(Boolean).slice(0, 15)
+  if (words.length === 0) return null
+
   let val = words.join(' ').replace(/[:=\-.,;]+$/, '').trim()
   val = val.replace(/^(?:NOME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|ME\s*\/\s*RAZ[ÃA]O\s*SOCIAL|RAZ[ÃA]O\s*SOCIAL|NOME|EMPRESA)\s*[:=-]?\s*/i, '').trim()
 
-  if (isUltrafertil(val)) {
-    return 'ULTRAFERTIL'
+  if (val.length < 2 || /^\d+$/.test(val)) {
+    return null
   }
 
-  // Identificação de terminais específicos se presentes no texto extraído da seção de entrega
-  if (/\bTEAG\b|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR|04\.?721\.?589\/?0001-?78|BENTO\s*PEDRO/i.test(val)) {
-    return 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-  }
-  if (/\bTEG\b|TERMINAL.*EXPORTADOR.*GUARUJ[AÁ]|TERM.*EXP.*GUARUJA/i.test(val)) {
-    return 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-  }
-  if (/\bTES\b|TERMINAL.*EXPORTADOR.*SANTOS/i.test(val)) {
-    return 'TES - TERMINAL EXPORTADOR DE SANTOS'
-  }
-  if (/\bTGG\b|TERMINAL.*GR[AÃ]OS.*GUARUJ[AÁ]/i.test(val)) {
-    return 'TGG - TERMINAL DE GRAOS DO GUARUJA'
-  }
-  if (/\bCLI\b|CORREDOR.*LOG[IÍ]STIC/i.test(val)) {
-    return 'CLI - CORREDOR LOGÍSTICA INTEGRADA'
-  }
-
-  // Se o valor capturado for um transbordo conhecido, não é o terminal de entrega
-  const valUpper = val.toUpperCase()
-  const isTransbordoHub = /UBERABA|TIUB|FERNANDOPOLIS|FERNANDÓPOLIS|ATT\s*ARMAZENAGEM|RONDONOPOLIS|RIO VERDE|ARAGUARI|ITURAMA|PRADOPOLIS|PEDERNEIRAS|SAO SIMAO|UBERLANDIA|INOCENCIA|GUARA|PAULINIA/i.test(valUpper)
-  if (!isTransbordoHub && val.length > 2 && !/^\d+$/.test(val)) {
-    return val
-  }
-
-  return null
-}
-
-/**
- * Retorna o código do terminal de Guarujá APENAS se explicitamente citado.
- * NUNCA utiliza atalhos por cidade 'Guarujá' ou tipo de carga!
- */
-export function getExplicitGuarujaTerminalCode(text: string): GuarujaTerminalCode | null {
-  if (isUltrafertil(text)) return null
-  if (/\bTEAG\b|TERMINAL.*DE\s*A[CÇ][UÚ]CAR.*GUARUJ[AÁ]|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR|04\.?721\.?589\/?0001-?78|BENTO\s*PEDRO\s*DA\s*COSTA/i.test(text)) {
-    return 'TEAG'
-  }
-  if (/\bTEG\b|TERMINAL\s+EXPORTADOR\s+(?:DO\s+)?GUARUJ[AÁ]|TERM\.?\s*EXP\.?\s*GUARUJ[AÁ]|02\.?836\.?436\/?0001-?20/i.test(text)) {
-    return 'TEG'
-  }
-  return null
+  return val
 }
 

@@ -15,11 +15,8 @@ import {
   BarChart3,
   Clock,
   Users,
-  Calendar,
   Download,
   Printer,
-  Search,
-  Filter,
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
@@ -29,8 +26,6 @@ import {
   Sparkles,
   Trash2,
   TrainTrack,
-  Check,
-  X,
   ExternalLink,
   ShieldCheck,
   Flame,
@@ -44,7 +39,14 @@ import {
 import { SuggestionsMonitorAdmin } from '@/components/suggestions-monitor-admin'
 import { CadastrosLogisticosManager } from '@/components/cadastros-logisticos-manager'
 import { DatabaseStorageManager } from '@/components/database-storage-manager'
+import { useAuth } from '@/context/auth-context'
 import { subscribeToSuggestions, type SuggestionMessage } from '@/lib/suggestions-service'
+import {
+  setUserDepartment,
+  subscribeAllUsersWithDepartments,
+  type UserDatabaseProfile,
+  type UserDepartment,
+} from '@/lib/user-roles'
 import {
   ResponsiveContainer,
   BarChart,
@@ -61,7 +63,6 @@ import {
 import * as XLSX from 'xlsx'
 import {
   getOperatorName,
-  setOperatorName,
   subscribeToActivities,
   subscribeToInputedFiles,
   subscribeToPresence,
@@ -86,14 +87,18 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
   const [inputFiles, setInputFiles] = useState<InputedFileRecord[]>([])
   const [operators, setOperators] = useState<OperatorPresence[]>([])
   const [isConnected, setIsConnected] = useState(false)
-  const [currentOperator, setCurrentOperator] = useState(getOperatorName())
-  const [editingOperator, setEditingOperator] = useState(false)
-  const [operatorInput, setOperatorInput] = useState(currentOperator)
+  const [currentOperator] = useState(getOperatorName())
+  const { user, isSupervisor } = useAuth()
 
   // Abas de Navegação do Monitor
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'timeline' | 'suggestions' | 'cadastros' | 'database'
+    'dashboard' | 'timeline' | 'suggestions' | 'cadastros' | 'database' | 'users'
   >('dashboard')
+  const [userProfiles, setUserProfiles] = useState<UserDatabaseProfile[]>([])
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false)
+  const [savingUserUid, setSavingUserUid] = useState<string | null>(null)
+  const [userManagementError, setUserManagementError] = useState<string | null>(null)
+  const [userManagementSuccess, setUserManagementSuccess] = useState<string | null>(null)
 
   // Contador de sugestões pendentes de resposta da supervisão
   const [pendingSuggestionsCount, setPendingSuggestionsCount] = useState(0)
@@ -106,10 +111,59 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
     return () => unsubSuggestions()
   }, [])
 
+  useEffect(() => {
+    if (activeTab !== 'users' || !isSupervisor) return
+
+    setIsLoadingUsers(true)
+    setUserManagementError(null)
+    const unsubscribe = subscribeAllUsersWithDepartments(
+      (profiles) => {
+        setUserProfiles(profiles)
+        setIsLoadingUsers(false)
+      },
+      (error) => {
+        setUserManagementError(error.message)
+        setIsLoadingUsers(false)
+      }
+    )
+
+    return () => unsubscribe()
+  }, [activeTab, isSupervisor])
+
+  const handleUserDepartmentChange = async (
+    profile: UserDatabaseProfile,
+    department: UserDepartment
+  ) => {
+    if (!isSupervisor || !user?.uid || profile.uid === user.uid || savingUserUid) return
+
+    setSavingUserUid(profile.uid)
+    setUserManagementError(null)
+    setUserManagementSuccess(null)
+
+    try {
+      await setUserDepartment(
+        profile.uid,
+        profile.email,
+        department,
+        currentOperator,
+        profile.displayName
+      )
+      setUserManagementSuccess(
+        `Perfil de ${profile.displayName || profile.email} alterado para ${department === 'supervisor' ? 'Supervisor' : 'Colaborador'}.`
+      )
+    } catch (error) {
+      setUserManagementError(
+        error instanceof Error ? error.message : 'Não foi possível salvar o novo departamento no Firebase.'
+      )
+    } finally {
+      setSavingUserUid(null)
+    }
+  }
+
   // Filtros de Auditoria
-  const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | 'yesterday' | '7days' | '30days'>('all')
-  const [operatorFilter, setOperatorFilter] = useState<string>('all')
-  const [searchQuery, setSearchQuery] = useState<string>('')
+  const periodFilter = 'all'
+  const operatorFilter = 'all'
+  const searchQuery = ''
 
   // Modal de Impressão / Relatório Executivo
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false)
@@ -140,44 +194,7 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
     }
   }, [])
 
-  // Lista única de operadores que já registraram atividades
-  const availableOperators = useMemo(() => {
-    const names = new Set<string>()
-    activities.forEach((a) => {
-      if (a.operatorName) names.add(a.operatorName)
-    })
-    inputFiles.forEach((f) => {
-      if (f.operatorName) names.add(f.operatorName)
-    })
-    operators.forEach((o) => {
-      if (o.operatorName) names.add(o.operatorName)
-    })
-    return Array.from(names).sort()
-  }, [activities, inputFiles, operators])
-
-  // Filtro de tempo em milissegundos
-  const timeThreshold = useMemo(() => {
-    const now = Date.now()
-    const startOfToday = new Date()
-    startOfToday.setHours(0, 0, 0, 0)
-
-    const startOfYesterday = new Date(startOfToday.getTime() - 86400000)
-    const endOfYesterday = new Date(startOfToday.getTime() - 1)
-
-    switch (periodFilter) {
-      case 'today':
-        return { start: startOfToday.getTime(), end: now }
-      case 'yesterday':
-        return { start: startOfYesterday.getTime(), end: endOfYesterday.getTime() }
-      case '7days':
-        return { start: now - 7 * 86400000, end: now }
-      case '30days':
-        return { start: now - 30 * 86400000, end: now }
-      case 'all':
-      default:
-        return { start: 0, end: Infinity }
-    }
-  }, [periodFilter])
+  const timeThreshold = { start: 0, end: Infinity }
 
   // Atividades filtradas por período, operador e busca
   const filteredActivities = useMemo(() => {
@@ -358,17 +375,6 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
     return list
   }, [filteredActivities, filteredInputFiles])
 
-  // Salvar novo nome de operador
-  const handleSaveOperator = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (operatorInput.trim()) {
-      setOperatorName(operatorInput.trim())
-      setCurrentOperator(operatorInput.trim())
-      setEditingOperator(false)
-      logRealtimeActivity('session_start', 'Identificação Atualizada', `Operador identificado como ${operatorInput.trim()}`)
-    }
-  }
-
   // Exportar Relatório Detalhado em Excel (.xlsx)
   const handleExportDetailedExcel = () => {
     const wb = XLSX.utils.book_new()
@@ -548,6 +554,22 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
           <HardDrive className={`h-5 w-5 ${activeTab === 'database' ? 'text-white' : 'text-emerald-500'}`} />
         </button>
 
+        {isSupervisor && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('users')}
+            className={`p-3 rounded-xl transition-all cursor-pointer flex items-center justify-center ${
+              activeTab === 'users'
+                ? 'bg-violet-600 text-white shadow-md'
+                : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+            title="Usuários e Acessos"
+            aria-label="Usuários e Acessos"
+          >
+            <ShieldCheck className={`h-5 w-5 ${activeTab === 'users' ? 'text-white' : 'text-violet-500'}`} />
+          </button>
+        )}
+
         {/* Divisor Separador */}
         <div className="w-8 h-px bg-zinc-200 dark:bg-zinc-800 my-1 hidden md:block" />
 
@@ -591,180 +613,6 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
 
       {/* ÁREA DE CONTEÚDO PRINCIPAL À DIREITA */}
       <div className="flex-1 min-w-0 space-y-6 w-full">
-        {/* Top Header com Status & Controles de Auditoria */}
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 p-5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
-          <div className="space-y-1">
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-2xl">
-              Comprovante executivo de produtividade dos funcionários, rastreabilidade fiscal de notas e conciliações de vagões para prestação de contas à chefia.
-            </p>
-          </div>
-
-          {/* Ações Globais: Identificação do Usuário + Botões de Exportação */}
-          <div className="flex items-center gap-2 flex-wrap w-full lg:w-auto justify-end">
-            {/* Identificação do Operador Ativo */}
-            <div className="flex items-center gap-2 bg-zinc-100 dark:bg-zinc-800 px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs">
-              <span className="text-zinc-500 font-medium">Supervisor / Operador:</span>
-              {editingOperator ? (
-                <form onSubmit={handleSaveOperator} className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={operatorInput}
-                    onChange={(e) => setOperatorInput(e.target.value)}
-                    className="bg-white dark:bg-zinc-900 border rounded px-1.5 py-0.5 text-xs w-32 focus:outline-hidden"
-                    autoFocus
-                  />
-                  <button type="submit" className="text-emerald-600 hover:text-emerald-700 cursor-pointer">
-                    <Check className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingOperator(false)}
-                    className="text-zinc-400 hover:text-zinc-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </form>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setEditingOperator(true)}
-                  className="font-bold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  title="Clique para alterar sua identificação"
-                >
-                  <span>{currentOperator}</span>
-                  <span className="text-[10px] text-zinc-400 font-normal">(alterar)</span>
-                </button>
-              )}
-            </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsPrintModalOpen(true)}
-              className="text-xs h-9 px-3 gap-1.5 cursor-pointer border-zinc-200 dark:border-zinc-700"
-              title="Relatório / Imprimir (PDF)"
-            >
-              <Printer className="h-4 w-4 text-zinc-600 dark:text-zinc-300" />
-              <span className="hidden sm:inline">Relatório / Imprimir (PDF)</span>
-            </Button>
-
-            <Button
-              size="sm"
-              onClick={handleExportDetailedExcel}
-              className="text-xs h-9 px-3 gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-xs"
-              title="Exportar Relatório Excel (.xlsx)"
-            >
-              <Download className="h-4 w-4" />
-              <span className="hidden sm:inline">Exportar Excel</span>
-            </Button>
-          </div>
-        </div>
-
-        {/* Barra de Filtros Globais: Período, Funcionário e Pesquisa */}
-        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900/60 border border-zinc-200 dark:border-zinc-800">
-          {/* Seletor de Período Rápido */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
-            <span className="text-xs font-bold text-zinc-500 dark:text-zinc-400 mr-1 flex items-center gap-1 shrink-0">
-              <Calendar className="h-3.5 w-3.5" />
-              Período:
-            </span>
-            <button
-              onClick={() => setPeriodFilter('all')}
-              className={`text-xs px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer shrink-0 ${
-                periodFilter === 'all'
-                  ? 'bg-indigo-600 text-white font-bold'
-                  : 'bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Todo o Histórico
-            </button>
-            <button
-              onClick={() => setPeriodFilter('today')}
-              className={`text-xs px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer shrink-0 ${
-                periodFilter === 'today'
-                  ? 'bg-indigo-600 text-white font-bold'
-                  : 'bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Hoje
-            </button>
-            <button
-              onClick={() => setPeriodFilter('yesterday')}
-              className={`text-xs px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer shrink-0 ${
-                periodFilter === 'yesterday'
-                  ? 'bg-indigo-600 text-white font-bold'
-                  : 'bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Ontem
-            </button>
-            <button
-              onClick={() => setPeriodFilter('7days')}
-              className={`text-xs px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer shrink-0 ${
-                periodFilter === '7days'
-                  ? 'bg-indigo-600 text-white font-bold'
-                  : 'bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Últimos 7 Dias
-            </button>
-            <button
-              onClick={() => setPeriodFilter('30days')}
-              className={`text-xs px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer shrink-0 ${
-                periodFilter === '30days'
-                  ? 'bg-indigo-600 text-white font-bold'
-                  : 'bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
-              }`}
-            >
-              Últimos 30 Dias
-            </button>
-          </div>
-
-          {/* Filtro por Funcionário e Campo de Busca */}
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg px-2.5 py-1 text-xs">
-              <Users className="h-3.5 w-3.5 text-zinc-400" />
-              <select
-                value={operatorFilter}
-                onChange={(e) => setOperatorFilter(e.target.value)}
-                className="bg-transparent text-foreground focus:outline-hidden cursor-pointer"
-              >
-                <option value="all">Todos os Funcionários</option>
-                {availableOperators.map((op) => (
-                  <option key={op} value={op}>
-                    {op}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="relative flex-1 md:w-56">
-              <Search className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-zinc-400" />
-              <input
-                type="text"
-                placeholder="Buscar em arquivos, logs..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg pl-8 pr-3 py-1 text-xs focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
-              />
-            </div>
-
-            {/* Botão para Limpar e Manter Apenas Dados Reais Operacionais */}
-            <button
-              onClick={() => {
-                if (window.confirm('Deseja limpar todo o histórico e manter apenas dados 100% reais gerados pela sua equipe?')) {
-                  clearAllTelemetryHistory()
-                }
-              }}
-              className="text-xs px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 flex items-center gap-1 shrink-0 cursor-pointer"
-              title="Limpar telemetria e manter apenas dados reais"
-            >
-              <Trash2 className="h-3 w-3 text-zinc-500" />
-              <span className="hidden sm:inline">Limpar Histórico</span>
-            </button>
-          </div>
-        </div>
-
         {/* Indicador da Aba Ativa Selecionada na Barra Lateral */}
         <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-2">
           <div className="flex items-center gap-2">
@@ -796,6 +644,12 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
               <span className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold">
                 <HardDrive className="h-3.5 w-3.5 text-emerald-500" />
                 Consumo & Otimização do Banco de Dados
+              </span>
+            )}
+            {activeTab === 'users' && isSupervisor && (
+              <span className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 text-xs font-bold">
+                <ShieldCheck className="h-3.5 w-3.5 text-violet-500" />
+                Usuários e Acessos
               </span>
             )}
           </div>
@@ -1187,6 +1041,102 @@ export function RealtimeMonitor({ onNotify }: RealtimeMonitorProps = {}) {
             }
           }}
         />
+      )}
+
+      {activeTab === 'users' && isSupervisor && (
+        <Card className="bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800 shadow-xs">
+          <CardHeader className="border-b border-zinc-100 dark:border-zinc-800">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldCheck className="h-5 w-5 text-violet-500" />
+              Usuários e Acessos
+            </CardTitle>
+            <CardDescription>
+              Altere o departamento dos usuários cadastrados. A mudança é salva diretamente no Firebase.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 p-4">
+            {userManagementError && (
+              <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
+                {userManagementError}
+              </div>
+            )}
+            {userManagementSuccess && (
+              <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300">
+                {userManagementSuccess}
+              </div>
+            )}
+
+            {isLoadingUsers ? (
+              <div className="flex items-center gap-2 py-8 text-sm text-zinc-500">
+                <RefreshCw className="h-4 w-4 animate-spin" />
+                Carregando usuários do Firebase...
+              </div>
+            ) : userProfiles.filter((profile) => profile.uid && !profile.uid.startsWith('user_')).length === 0 ? (
+              <div className="py-8 text-center text-sm text-zinc-500">
+                Nenhum perfil de usuário encontrado no Firebase. Os perfis aparecem após o primeiro login.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+                <table className="w-full min-w-[620px] text-sm">
+                  <thead className="bg-zinc-50 text-left text-xs uppercase text-zinc-500 dark:bg-zinc-800/70">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Usuário</th>
+                      <th className="px-4 py-3 font-semibold">Último acesso</th>
+                      <th className="px-4 py-3 font-semibold">Departamento</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                    {userProfiles
+                      .filter((profile) => profile.uid && !profile.uid.startsWith('user_'))
+                      .map((profile) => {
+                        const isCurrentUser = profile.uid === user?.uid
+                        const isSaving = savingUserUid === profile.uid
+
+                        return (
+                          <tr key={profile.uid}>
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-foreground">
+                                {profile.displayName || 'Usuário sem nome'}
+                              </div>
+                              <div className="text-xs text-zinc-500">{profile.email}</div>
+                            </td>
+                            <td className="px-4 py-3 text-xs text-zinc-500">
+                              {profile.lastLogin
+                                ? `${formatDateBR(profile.lastLogin)} às ${formatTimeBR(profile.lastLogin)}`
+                                : 'Ainda não acessou'}
+                            </td>
+                            <td className="px-4 py-3">
+                              <select
+                                aria-label={`Departamento de ${profile.displayName || profile.email}`}
+                                value={profile.departamento}
+                                disabled={isCurrentUser || isSaving || !isSupervisor}
+                                onChange={(event) => {
+                                  void handleUserDepartmentChange(
+                                    profile,
+                                    event.target.value as UserDepartment
+                                  )
+                                }}
+                                className="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-foreground disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900"
+                              >
+                                <option value="colaborador">Colaborador</option>
+                                <option value="supervisor">Supervisor</option>
+                              </select>
+                              {isCurrentUser && (
+                                <span className="ml-2 text-[10px] text-zinc-400">Seu perfil</span>
+                              )}
+                              {isSaving && (
+                                <RefreshCw className="ml-2 inline h-3.5 w-3.5 animate-spin text-violet-500" />
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
       </div>
 

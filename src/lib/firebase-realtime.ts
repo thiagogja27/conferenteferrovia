@@ -1,4 +1,5 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app'
+import { getAuth } from 'firebase/auth'
 import {
   getDatabase,
   ref,
@@ -27,6 +28,7 @@ export interface FirebaseRealtimeConfig {
 
 export interface RealtimeActivity {
   id: string
+  uid?: string
   sessionId: string
   operatorName: string
   type:
@@ -332,6 +334,11 @@ export function getDatabaseInstance(): Database | null {
   }
 }
 
+function getCurrentAuthUid(): string {
+  const app = appInstance || (getApps().length > 0 ? getApp() : null)
+  return app ? getAuth(app).currentUser?.uid || '' : ''
+}
+
 export function resetFirebase() {
   dbInstance = null
   appInstance = null
@@ -426,10 +433,12 @@ export async function logRealtimeActivity(
   metadata?: Record<string, any>
 ): Promise<void> {
   const sessionId = getSessionId()
+  const uid = getCurrentAuthUid()
   const operatorName = getOperatorName()
   const timestamp = Date.now()
   const activity: RealtimeActivity = {
     id: `act_${timestamp}_${Math.random().toString(36).slice(2, 6)}`,
+    uid,
     sessionId,
     operatorName,
     type,
@@ -456,6 +465,7 @@ export async function logRealtimeActivity(
       if (!activityRef.key) throw new Error('Não foi possível gerar o identificador da atividade.')
       activity.id = activityRef.key
       await set(activityRef, {
+        uid,
         sessionId,
         operatorName,
         type,

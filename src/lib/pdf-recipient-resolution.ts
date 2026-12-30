@@ -1,7 +1,11 @@
 import {
+  ensureRemoteCadastrosLoaded,
   resolveDestinatarioCadastro,
-  resolveSavedNoteDestinatario,
 } from './cadastros-logisticos-service'
+import {
+  DEST_LABEL_CNPJ_NAO_CADASTRADO,
+  DEST_LABEL_NAO_ENCONTRADO_NA_NOTA,
+} from './destinatario-utils'
 import type { NFEData } from './nfe-parser'
 import {
   generateNFeXML,
@@ -33,25 +37,49 @@ export async function prioritizeSavedRecipient<T extends {
   const parsedData = item.parsedData
   if (!parsedData) return item
 
-  const recipient =
-    resolveDestinatarioCadastro(parsedData.destNome, parsedData.destCNPJ) ||
-    (await resolveSavedNoteDestinatario(
-      parsedData.destNome,
-      parsedData.destCNPJ,
-      parsedData.rawSnippet
-    ))
+  await ensureRemoteCadastrosLoaded()
 
-  const updatedData = recipient
-    ? {
-        ...parsedData,
-        destNome: recipient.nome,
-        destCNPJ: recipient.cnpj ? formatCNPJStr(recipient.cnpj) : '',
-      }
-    : {
-        ...parsedData,
-        destNome: 'Não informado',
-        destCNPJ: '',
-      }
+  const cadastroRecipient = resolveDestinatarioCadastro(
+    parsedData.destNome,
+    parsedData.destCNPJ,
+    {
+      fullText: parsedData.rawSnippet,
+      emitenteCnpj: parsedData.emitCNPJ,
+    }
+  )
+
+  const recipient = cadastroRecipient
+
+  const extractedCnpjDigits = (parsedData.destCNPJ || '').replace(/\D/g, '')
+  const hasExtractedCnpj = extractedCnpjDigits.length === 14
+
+  let updatedData: ParsedNFeData
+  if (recipient) {
+    const matchedInNoteText = recipient.matchedBy === 'cnpj-no-texto'
+    updatedData = {
+      ...parsedData,
+      destNome: recipient.nome || parsedData.destNome,
+      destCNPJ: matchedInNoteText
+        ? formatCNPJStr(recipient.cnpj)
+        : hasExtractedCnpj
+        ? formatCNPJStr(parsedData.destCNPJ)
+        : recipient.cnpj
+        ? formatCNPJStr(recipient.cnpj)
+        : '',
+    }
+  } else if (hasExtractedCnpj) {
+    updatedData = {
+      ...parsedData,
+      destNome: DEST_LABEL_CNPJ_NAO_CADASTRADO,
+      destCNPJ: formatCNPJStr(parsedData.destCNPJ),
+    }
+  } else {
+    updatedData = {
+      ...parsedData,
+      destNome: DEST_LABEL_NAO_ENCONTRADO_NA_NOTA,
+      destCNPJ: '',
+    }
+  }
 
   return {
     ...item,

@@ -3,6 +3,7 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Dialog,
@@ -12,30 +13,35 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog'
-import { parseNFE, verifyChaveCNPJ, type NFEData } from '@/lib/nfe-parser'
+import { parseNFE, verifyChaveCNPJ, extractCfopFromNote, type NFEData } from '@/lib/nfe-parser'
 import { parsePdfClientSide } from '@/lib/client-pdf-parser'
+import { getDclTransbordoInfo } from '@/lib/dcl-transbordo-parser'
 import { normalizeNfeRecipient, prioritizeSavedRecipient } from '@/lib/pdf-recipient-resolution'
 import { deduplicateNfesByAccessKey } from '@/lib/nfe-deduplication'
 import { generatePDF } from '@/lib/pdf-generator'
-import { Dashboard } from '@/components/dashboard'
+import { Dashboard, getNoteDetails } from '@/components/dashboard'
 import { ChaveDestinatarioDashboard } from '@/components/chave-destinatario-dashboard'
 import { isCarrierCnpj } from '@/lib/destinatario-utils'
 import { SearchPanel } from '@/components/search-panel'
 import { MapPanel } from '@/components/map-panel'
 import { ExcelReconciliationTab } from '@/components/excel-reconciliation-tab'
+import { ConferenceToolsTab } from '@/components/conference-tools-tab'
 import { MDFExcelComparator } from '@/components/mdf-excel-comparator'
 import { DocumentationPanel } from '@/components/documentation-panel'
 import { RealtimeMonitor } from '@/components/realtime-monitor'
 import { RumoConverterTab } from '@/components/rumo-converter-tab'
 import { VliConverterTab } from '@/components/vli-converter-tab'
+import { MrsConverterTab } from '@/components/mrs-converter-tab'
 import { UserProfileHeader } from '@/components/user-profile-header'
 import { LoginScreen } from '@/components/login-screen'
 import { useAuth } from '@/context/auth-context'
 import { logRealtimeActivity, updatePresence, logInputedFiles } from '@/lib/firebase-realtime'
 import {
+  ensureRemoteCadastrosLoaded,
   getDestinatarioContractByCnpj,
   getDestinatarioNomenclatureByCnpj,
   getRemetenteNomenclatureByCnpj,
+  resolveDestinatarioCadastro,
 } from '@/lib/cadastros-logisticos-service'
 import {
   buildConferenceDashboardSnapshot,
@@ -58,12 +64,11 @@ import {
   ChevronUp,
   BarChart3,
   Search,
-  List,
   MapPin,
   Truck,
   Package,
   FileSpreadsheet,
-  Map,
+  Map as MapIcon,
   Sparkles,
   FileCode,
   Folder,
@@ -81,15 +86,14 @@ import {
   Check,
   CheckCheck,
   Eye,
+  EyeOff,
   Radio,
   User,
   Lock,
-  MessageSquarePlus,
+  Wrench,
 } from 'lucide-react'
 import JSZip from 'jszip'
 import * as XLSX from 'xlsx'
-import { SuggestionsPanel } from '@/components/suggestions-panel'
-import { subscribeToSuggestions, type SuggestionMessage } from '@/lib/suggestions-service'
 import {
   conferirQuantidadesNotasPdfComIA,
   obterQuantidadeConferidaIA,
@@ -106,6 +110,32 @@ export interface ProcessedFile {
   isPdf?: boolean
   parsedData?: any
   rawSnippet?: string
+}
+
+type ConverterMode =
+  | 'xml-to-pdf'
+  | 'pdf-to-xml'
+  | 'mdf-x-excel'
+  | 'mrs-guided'
+  | 'conversor-resumo-rumo'
+  | 'conversor-resumo-vli'
+  | 'conversor-resumo-mrs'
+  | 'conference-tools'
+  | 'documentation'
+  | 'realtime-monitor'
+
+type Ferrovia = 'RUMO' | 'VLI' | 'MRS'
+
+function getInitialConverterMode(): ConverterMode {
+  const requestedMode = new URLSearchParams(window.location.search).get('module')
+  if (
+    requestedMode === 'conference-tools' ||
+    requestedMode === 'documentation' ||
+    requestedMode === 'realtime-monitor'
+  ) {
+    return requestedMode
+  }
+  return 'conversor-resumo-rumo'
 }
 
 async function getAllFilesFromDataTransfer(
@@ -221,13 +251,24 @@ export function XMLConverter() {
 
   const [files, setFiles] = useState<ProcessedFile[]>([])
   const [otherZipFiles, setOtherZipFiles] = useState<{ path: string; content: Blob }[]>([])
+  const [pendingCompositionUpload, setPendingCompositionUpload] = useState<{
+    files: File[]
+    typeFilter: 'all' | 'xml' | 'pdf'
+  } | null>(null)
+  const [compositionName, setCompositionName] = useState('')
+  const [selectedRailway, setSelectedRailway] = useState<Ferrovia | ''>('')
+  const [activeCompositionName, setActiveCompositionName] = useState('')
+  const [isCompositionDialogOpen, setIsCompositionDialogOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
   const [isProcessing, setIsProcessing] = useState(false)
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null)
-  const [activeTab, setActiveTab] = useState<string>('list')
-  const [converterMode, setConverterMode] = useState<
-    'xml-to-pdf' | 'pdf-to-xml' | 'mdf-x-excel' | 'mrs-guided' | 'conversor-resumo-rumo' | 'conversor-resumo-vli' | 'documentation' | 'realtime-monitor'
-  >('xml-to-pdf')
+  const [activeTab, setActiveTab] = useState<string>('dashboard')
+  const [visitedConferenceTabs, setVisitedConferenceTabs] = useState<Set<string>>(
+    () => new Set(['dashboard'])
+  )
+  const [isConferenceWorkspaceOpen, setIsConferenceWorkspaceOpen] = useState(true)
+  const [isOpeningConferenceWorkspace, setIsOpeningConferenceWorkspace] = useState(false)
+  const [converterMode, setConverterMode] = useState<ConverterMode>(getInitialConverterMode)
+  const [activeModule, setActiveModule] = useState<'rumo' | 'vli' | 'mrs'>('rumo')
   const [mrsGuidedStep, setMrsGuidedStep] = useState<1 | 2 | 3>(1)
   const [mrsGuidedExcelFile, setMrsGuidedExcelFile] = useState<File | null>(null)
   const [mrsGuidedMdfReady, setMrsGuidedMdfReady] = useState(false)
@@ -237,26 +278,24 @@ export function XMLConverter() {
   const activeProcessSessionRef = useRef<number>(0)
   const isCancelledRef = useRef<boolean>(false)
 
-  const [listFilterTerm, setListFilterTerm] = useState('')
   const [showWorkflowGuide, setShowWorkflowGuide] = useState(true)
   const [selectedXmlModal, setSelectedXmlModal] = useState<{ fileName: string; content: string } | null>(null)
   const [copiedXml, setCopiedXml] = useState(false)
-  const [isSuggestionsModalOpen, setIsSuggestionsModalOpen] = useState(false)
-  const [suggestionsList, setSuggestionsList] = useState<SuggestionMessage[]>([])
   const [aiAuditMap, setAiAuditMap] = useState<Record<string, WeightAuditItemResult>>({})
   const [isExportingExcelWithAI, setIsExportingExcelWithAI] = useState(false)
+  const [isExportingCCT, setIsExportingCCT] = useState(false)
 
-  useEffect(() => {
-    const unsub = subscribeToSuggestions((list) => {
-      setSuggestionsList(list)
+  const handleConferenceTabChange = (tab: string) => {
+    setActiveTab(tab)
+    setVisitedConferenceTabs((visitedTabs) => {
+      if (visitedTabs.has(tab)) return visitedTabs
+      return new Set(visitedTabs).add(tab)
     })
-    return () => unsub()
-  }, [])
-
-  const answeredSuggestionsCount = suggestionsList.filter((s) => s.status === 'respondida').length
-  const pendingSuggestionsCount = suggestionsList.filter((s) => s.status === 'pendente').length
+  }
 
   const chaveDivergencesCount = useMemo(() => {
+    if (isProcessing) return 0
+
     return files.filter((f) => {
       const n = f.nfeData
       const chave = (n?.chaveAcesso || f.parsedData?.chave || '').replace(/\D/g, '')
@@ -267,15 +306,35 @@ export function XMLConverter() {
       if (!chave || chave.length !== 44 || !dest) return false
       return verifyChaveCNPJ(chave, emit, dest).confrontoChaveXDest === 'DIVERGENTES'
     }).length
-  }, [files])
+  }, [files, isProcessing])
 
   // Proteção de rota interna para o Monitor Realtime (exclusivo para supervisores)
   useEffect(() => {
     if (authLoading) return
     if (converterMode === 'realtime-monitor' && !isRealtimeAdmin) {
-      setConverterMode('xml-to-pdf')
+      setConverterMode('conversor-resumo-mrs')
     }
   }, [converterMode, isRealtimeAdmin, authLoading])
+
+  useEffect(() => {
+    if (authLoading) return
+
+    const requestedMode = new URLSearchParams(window.location.search).get('module')
+    if (requestedMode !== converterMode) return
+    if (requestedMode === 'conference-tools') {
+      updatePresence('Ferramentas de Conferência')
+    } else if (requestedMode === 'documentation') {
+      updatePresence('Guia de Uso & Regras')
+    } else if (requestedMode === 'realtime-monitor' && isRealtimeAdmin) {
+      updatePresence('Monitoramento em Tempo Real')
+    }
+  }, [converterMode, isRealtimeAdmin, authLoading])
+
+  const openModuleInNewTab = (module: 'conference-tools' | 'documentation' | 'realtime-monitor') => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('module', module)
+    window.open(url.toString(), '_blank', 'noopener,noreferrer')
+  }
 
   const handleCopyXml = (content: string) => {
     navigator.clipboard.writeText(content)
@@ -414,10 +473,15 @@ export function XMLConverter() {
     originalPath: string,
     content: string
   ): Promise<ProcessedFile> => {
+    const resolvedFileName =
+      fileName?.trim() ||
+      originalPath?.trim().split(/[\\/]/).pop()?.trim() ||
+      'documento.xml'
     try {
+      await ensureRemoteCadastrosLoaded()
       const data = normalizeNfeRecipient(parseNFE(content))
       return {
-        fileName,
+        fileName: resolvedFileName,
         originalPath,
         xmlContent: content,
         nfeData: data,
@@ -426,9 +490,9 @@ export function XMLConverter() {
         isPdf: false,
       }
     } catch (err) {
-      console.error(`Erro ao processar ${fileName}:`, err)
+      console.error(`Erro ao processar ${resolvedFileName}:`, err)
       return {
-        fileName,
+        fileName: resolvedFileName,
         originalPath,
         xmlContent: content,
         nfeData: null,
@@ -439,145 +503,74 @@ export function XMLConverter() {
     }
   }
 
-  const fileToBase64 = (file: File | Blob): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const result = reader.result as string
-        const base64 = result.split(',')[1] || result
-        resolve(base64)
-      }
-      reader.onerror = (error) => reject(error)
-      reader.readAsDataURL(file)
-    })
-  }
-
   const convertPDFToXMLAndParse = async (
     fileName: string,
     originalPath: string,
-    fileOrBlob: File | Blob
+    fileOrBlob: File | Blob,
+    railway: Ferrovia
   ): Promise<ProcessedFile[]> => {
-    let apiSuccess = false
-    let data: any = null
+    const applyDclTransbordo = (processedFiles: ProcessedFile[], pdfText: string): ProcessedFile[] => {
+      if (railway !== 'RUMO' || !pdfText) return processedFiles
 
-    try {
-      const base64Data = await fileToBase64(fileOrBlob)
-      const response = await fetch('/api/pdf-to-xml', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileBase64: base64Data, fileName }),
-      })
-
-      if (response.ok) {
-        const responseText = await response.text()
-        try {
-          data = JSON.parse(responseText)
-          if (data && (data.xml || (data.items && data.items.length > 0))) {
-            apiSuccess = true
-          }
-        } catch (parseErr) {
-          try {
-            const cleanedText = responseText.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
-            data = JSON.parse(cleanedText)
-            if (data && (data.xml || (data.items && data.items.length > 0))) {
-              apiSuccess = true
-            }
-          } catch (retryErr) {
-            // Ignora falha de parse do servidor e usa fallback do cliente
-          }
-        }
+      let dclInfo
+      try {
+        dclInfo = getDclTransbordoInfo(pdfText)
+      } catch (err) {
+        console.warn(`Não foi possível extrair o DCL de ${fileName}:`, err)
+        return processedFiles
       }
-    } catch (apiErr) {
-      // Servidor inacessível, cai no processamento direto no navegador
+      if (!dclInfo.hasDcl) return processedFiles
+
+      return processedFiles.map((processedFile) => processedFile.nfeData
+        ? {
+            ...processedFile,
+            nfeData: {
+              ...processedFile.nfeData,
+              transbordo: dclInfo.transbordo,
+              transbordoCnpj: dclInfo.transbordoCnpj,
+              transbordoFromDcl: true,
+            },
+          }
+        : processedFile
+      )
     }
 
-    if (apiSuccess && data) {
-      if (data.items && Array.isArray(data.items) && data.items.length > 0) {
-        return Promise.all(data.items.map(async (it: any) => {
-          const resolved = await prioritizeSavedRecipient({
-            xml: it.xml,
-            parsedData: it.parsedData || data.parsedData,
-          })
-          const nfeData = resolved.xml ? normalizeNfeRecipient(parseNFE(resolved.xml)) : null
-          return {
-            fileName: it.fileName || fileName,
-            originalPath,
-            xmlContent: resolved.xml,
-            nfeData,
-            error: nfeData ? null : 'Não foi possível interpretar os dados do PDF.',
-            fileType: 'pdf' as const,
-            isPdf: true,
-            parsedData: resolved.parsedData,
-            rawSnippet: resolved.parsedData?.rawSnippet || '',
-          }
-        }))
-      }
+    const resolvedPdfFileName =
+      fileName?.trim() ||
+      originalPath?.trim().split(/[\\/]/).pop()?.trim() ||
+      'documento.pdf'
 
-      if (data.xml) {
-        const resolved = await prioritizeSavedRecipient({ xml: data.xml, parsedData: data.parsedData })
-        const nfeData = resolved.xml ? normalizeNfeRecipient(parseNFE(resolved.xml)) : null
-        return [{
-          fileName,
+    try {
+      const fileToParse = fileOrBlob instanceof File ? fileOrBlob : new File([fileOrBlob], resolvedPdfFileName, { type: 'application/pdf' })
+      const clientResult = await parsePdfClientSide(fileToParse, resolvedPdfFileName)
+      const items = clientResult.items && clientResult.items.length > 0
+        ? clientResult.items
+        : [{ fileName: resolvedPdfFileName, xml: clientResult.xml, parsedData: clientResult.parsedData, nfeData: clientResult.nfeData }]
+
+      const processedFiles = await Promise.all(items.map(async (it: any) => {
+        const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
+        const nfeData = resolved.xml
+          ? normalizeNfeRecipient(parseNFE(resolved.xml))
+          : it.nfeData
+            ? normalizeNfeRecipient(it.nfeData)
+            : null
+        return {
+          fileName: it.fileName || resolvedPdfFileName,
           originalPath,
-          xmlContent: resolved.xml,
+          xmlContent: resolved.xml || '',
           nfeData,
           error: nfeData ? null : 'Não foi possível interpretar os dados do PDF.',
           fileType: 'pdf' as const,
           isPdf: true,
           parsedData: resolved.parsedData,
           rawSnippet: resolved.parsedData?.rawSnippet || '',
-        }]
-      }
-    }
+        }
+      }))
 
-    // Fallback 100% no navegador (Client-Side) com pdfjs-dist
-    try {
-      const fileToParse = fileOrBlob instanceof File ? fileOrBlob : new File([fileOrBlob], fileName, { type: 'application/pdf' })
-      const clientResult = await parsePdfClientSide(fileToParse, fileName)
-
-      if (clientResult.items && clientResult.items.length > 0) {
-        return Promise.all(clientResult.items.map(async (it: any) => {
-          const resolved = await prioritizeSavedRecipient({ xml: it.xml, parsedData: it.parsedData })
-          return {
-            fileName: it.fileName || fileName,
-            originalPath,
-            xmlContent: resolved.xml,
-            nfeData: resolved.xml
-              ? normalizeNfeRecipient(parseNFE(resolved.xml))
-              : it.nfeData
-                ? normalizeNfeRecipient(it.nfeData)
-                : null,
-            error: resolved.xml ? null : 'Não foi possível interpretar os dados do PDF.',
-            fileType: 'pdf' as const,
-            isPdf: true,
-            parsedData: resolved.parsedData,
-            rawSnippet: resolved.parsedData?.rawSnippet || '',
-          }
-        }))
-      }
-
-      const resolved = await prioritizeSavedRecipient({
-        xml: clientResult.xml,
-        parsedData: clientResult.parsedData,
-      })
-      return [{
-        fileName,
-        originalPath,
-        xmlContent: resolved.xml || '',
-        nfeData: resolved.xml
-          ? normalizeNfeRecipient(parseNFE(resolved.xml))
-          : clientResult.nfeData
-            ? normalizeNfeRecipient(clientResult.nfeData)
-            : null,
-        error: resolved.xml ? null : 'Não foi possível interpretar os dados do PDF.',
-        fileType: 'pdf' as const,
-        isPdf: true,
-        parsedData: resolved.parsedData,
-        rawSnippet: resolved.parsedData?.rawSnippet || '',
-      }]
+      return applyDclTransbordo(processedFiles, clientResult.pdfText)
     } catch (clientErr: any) {
       return [{
-        fileName,
+        fileName: resolvedPdfFileName,
         originalPath,
         xmlContent: '',
         nfeData: null,
@@ -594,8 +587,7 @@ export function XMLConverter() {
     setFiles([result])
     setIsProcessing(false)
     setConverterMode('xml-to-pdf')
-    setActiveTab('list')
-    setExpandedIndex(0)
+    setActiveTab('dashboard')
     checkAndSpeakDivergencesXML([result])
 
     if (result.nfeData) {
@@ -643,7 +635,7 @@ export function XMLConverter() {
     if (clearResults) {
       setFiles([])
       setOtherZipFiles([])
-      setExpandedIndex(null)
+      setActiveCompositionName('')
       resetActiveConferenceSnapshotId()
       deleteLiveConferenceDashboard().catch(() => {})
       clearConferenceDashboardHistory().catch(() => {})
@@ -654,7 +646,8 @@ export function XMLConverter() {
   const processZipFile = async (
     zipFile: File,
     typeFilter: 'all' | 'xml' | 'pdf' = processFileType,
-    sessionId?: number
+    sessionId: number | undefined,
+    railway: Ferrovia
   ): Promise<ZipFileData> => {
     const isAborted = () =>
       isCancelledRef.current || (sessionId !== undefined && activeProcessSessionRef.current !== sessionId)
@@ -699,7 +692,7 @@ export function XMLConverter() {
     }
 
     if (pdfQueue.length > 0 && !isAborted()) {
-      const CONCURRENCY_LIMIT = 6
+      const CONCURRENCY_LIMIT = 8
       const pdfWorker = async () => {
         while (pdfQueue.length > 0) {
           if (isAborted()) {
@@ -708,7 +701,7 @@ export function XMLConverter() {
           }
           const item = pdfQueue.shift()
           if (!item) break
-          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.pdfBlob)
+          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.pdfBlob, railway)
           if (isAborted()) break
           results.push(...pdfResults)
         }
@@ -723,7 +716,12 @@ export function XMLConverter() {
     return { files: results, otherFiles }
   }
 
-  const processFiles = useCallback(async (selectedFiles: FileList | File[], overrideFileType?: 'all' | 'xml' | 'pdf') => {
+  const processFiles = useCallback(async (
+    selectedFiles: FileList | File[],
+    overrideFileType: 'all' | 'xml' | 'pdf',
+    compositionName: string,
+    railway: Ferrovia
+  ) => {
     // Registra nova sessão de processamento e cancela qualquer anterior
     const currentSession = ++activeProcessSessionRef.current
     isCancelledRef.current = false
@@ -731,10 +729,10 @@ export function XMLConverter() {
 
     const typeFilter = overrideFileType || processFileType
     resetActiveConferenceSnapshotId()
+    setVisitedConferenceTabs(new Set([activeTab]))
     setIsProcessing(true)
     setFiles([])
     setOtherZipFiles([])
-    setExpandedIndex(null)
 
     interface WorkItem {
       fileName: string
@@ -753,7 +751,7 @@ export function XMLConverter() {
 
       if (fileName.endsWith('.zip')) {
         try {
-          const zipData = await processZipFile(file, typeFilter, currentSession)
+          const zipData = await processZipFile(file, typeFilter, currentSession, railway)
           if (isAborted()) return
           directResults.push(...zipData.files)
           allOtherFiles.push(...zipData.otherFiles)
@@ -798,7 +796,7 @@ export function XMLConverter() {
     }
 
     let results = deduplicateNfesByAccessKey(directResults)
-    const CONCURRENCY_LIMIT = 6
+    const CONCURRENCY_LIMIT = 8
     const pdfQueue = workItems.filter(w => w.type === 'pdf')
 
     // Process XMLs and unsupported immediately
@@ -832,7 +830,7 @@ export function XMLConverter() {
           }
           const item = pdfQueue.shift()
           if (!item) break
-          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.contentOrBlob as File | Blob)
+          const pdfResults = await convertPDFToXMLAndParse(item.fileName, item.filePath, item.contentOrBlob as File | Blob, railway)
           if (isAborted()) break
           results = deduplicateNfesByAccessKey([...results, ...pdfResults])
           setFiles([...results])
@@ -862,10 +860,6 @@ export function XMLConverter() {
       }
     }
 
-    if (results.length === 1 && results[0].nfeData) {
-      setExpandedIndex(0)
-    }
-
     if (results.length > 0) {
       const validNotes = results.filter((r) => r.nfeData !== null)
       const totalVal = validNotes.reduce((acc, f) => acc + (f.nfeData?.impostos?.valorTotal || 0), 0)
@@ -877,8 +871,8 @@ export function XMLConverter() {
 
       logRealtimeActivity(
         'upload_nfe',
-        `Carregou ${results.length} nota(s) fiscal(is)`,
-        `Processou ${results.length} arquivo(s) (${validNotes.length} válido(s), total de R$ ${totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}). ${totalDiv > 0 ? `Detectadas ${totalDiv} divergência(s) Chave x CNPJ.` : 'Nenhuma divergência.'}`,
+        `Composição ${compositionName}: ${results.length} ${results.length === 1 ? 'nota processada' : 'notas processadas'}`,
+        `Composição: ${compositionName}. Processou ${results.length} arquivo(s) (${validNotes.length} válido(s), total de R$ ${totalVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}). ${totalDiv > 0 ? `Detectadas ${totalDiv} divergência(s) Chave x CNPJ.` : 'Nenhuma divergência.'}`,
         {
           filesCount: results.length,
           totalValor: totalVal,
@@ -926,12 +920,37 @@ export function XMLConverter() {
         console.warn('Erro ao transmitir snapshot do dashboard para realtime:', err)
       }
     }
-  }, [checkAndSpeakDivergencesXML, processFileType, user])
+  }, [activeTab, checkAndSpeakDivergencesXML, processFileType, user])
+
+  const requestCompositionName = useCallback((
+    filesToProcess: FileList | File[],
+    typeFilter: 'all' | 'xml' | 'pdf' = processFileType
+  ) => {
+    const selectedFiles = Array.from(filesToProcess)
+    if (selectedFiles.length === 0) return
+
+    setPendingCompositionUpload({ files: selectedFiles, typeFilter })
+    setCompositionName('')
+    setSelectedRailway('')
+    setIsCompositionDialogOpen(true)
+  }, [processFileType])
+
+  const handleCompositionSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const name = compositionName.trim()
+    if (!pendingCompositionUpload || !name || !selectedRailway) return
+
+    const { files: selectedFiles, typeFilter } = pendingCompositionUpload
+    setActiveCompositionName(name)
+    setIsCompositionDialogOpen(false)
+    setPendingCompositionUpload(null)
+    void processFiles(selectedFiles, typeFilter, name, selectedRailway)
+  }
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files
     if (selectedFiles && selectedFiles.length > 0) {
-      processFiles(selectedFiles, processFileType)
+      requestCompositionName(selectedFiles, processFileType)
     }
     // Limpar o valor do input imediatamente para permitir selecionar novamente os mesmos arquivos
     e.target.value = ''
@@ -944,11 +963,11 @@ export function XMLConverter() {
       if (e.dataTransfer) {
         const extractedFiles = await getAllFilesFromDataTransfer(e.dataTransfer, processFileType)
         if (extractedFiles.length > 0) {
-          processFiles(extractedFiles, processFileType)
+          requestCompositionName(extractedFiles, processFileType)
         }
       }
     },
-    [processFiles, processFileType]
+    [requestCompositionName, processFileType]
   )
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -1036,6 +1055,75 @@ export function XMLConverter() {
     }
   };
 
+  /**
+   * Extrai o peso fiscal real da nota fiscal (idêntico à lógica do Exportar CCT).
+   * Prioriza a quantidade do produto da DANFE (prodQCom / itens), convertendo toneladas para kg se necessário.
+   */
+  const extrairPesoFiscalDaNota = (file: {
+    nfeData?: NFEData | null
+    parsedData?: any
+    isPdf?: boolean
+    fileType?: string
+    fileName?: string
+    xmlContent?: string
+  }): number => {
+    const nfe = file.nfeData;
+    const parsed = file.parsedData;
+
+    const pesoLiquido = nfe?.transportador?.pesoLiquido
+      ? Number(nfe.transportador.pesoLiquido)
+      : parsed?.pesoLiquido
+      ? Number(parsed.pesoLiquido)
+      : 0;
+
+    const parsedProductQuantity = Number(parsed?.prodQCom) || 0;
+    const parsedProductUnit = String(parsed?.prodUCom || '').trim().toUpperCase();
+    const itemQuantity =
+      nfe?.itens?.reduce((acc, item) => acc + (Number(item.quantidade) || 0), 0) ??
+      parsed?.itens?.reduce((acc: number, item: any) => acc + (Number(item.quantidade) || 0), 0) ??
+      0;
+    const itemUnit = String(nfe?.itens?.[0]?.unidade || parsed?.itens?.[0]?.unidade || '')
+      .trim()
+      .toUpperCase();
+    const productQuantity = parsedProductQuantity > 0 ? parsedProductQuantity : itemQuantity;
+    const productUnit = parsedProductQuantity > 0 ? parsedProductUnit : itemUnit;
+    const isTonnes = /^(TON|TONELADA|TONELADAS|TO|T)$/.test(productUnit);
+
+    // Peso fiscal vem da quantidade da mercadoria na DANFE (convertendo toneladas para kg).
+    const pesoFiscal =
+      productQuantity > 0
+        ? productQuantity * (isTonnes ? 1000 : 1)
+        : pesoLiquido ||
+          Number(nfe?.transportador?.quantidade) ||
+          Number(parsed?.quantidade) ||
+          Number(parsed?.peso) ||
+          0;
+
+    return Number(pesoFiscal) || 0;
+  };
+
+  // Garante que a coluna "Arquivo" do Excel nunca fique vazia: usa o nome do arquivo,
+  // o caminho original ou, na falta de ambos, monta um nome no mesmo padrão do Rumo.
+  const getArquivoExportName = (file: ProcessedFile): string => {
+    const directName = (file.fileName || '').trim();
+    if (directName) return directName;
+
+    const pathBase = (file.originalPath || '').trim().split(/[\\/]/).pop()?.trim();
+    if (pathBase) return pathBase;
+
+    const parsed = file.parsedData || {};
+    const numeroNota = file.nfeData?.numero || parsed.nNF || parsed.numeroNota || parsed.nfe;
+    if (numeroNota) {
+      const composition = activeCompositionName.trim().replace(/\s+/g, '-');
+      return composition ? `${composition}_NF_${numeroNota}.xml` : `NF_${numeroNota}.xml`;
+    }
+
+    const chave = (file.nfeData?.chaveAcesso || parsed.chave || '').replace(/\D/g, '');
+    if (chave) return `NFE-${chave}.xml`;
+
+    return 'Nota Fiscal';
+  };
+
   const handleDownloadExcel = async () => {
     const successfulFiles = files.filter((f) => f.nfeData !== null);
     if (successfulFiles.length === 0) return;
@@ -1049,14 +1137,10 @@ export function XMLConverter() {
         (f) => f.isPdf || f.fileType === 'pdf' || f.fileName.toLowerCase().endsWith('.pdf') || !f.xmlContent?.startsWith('<?xml')
       );
 
-      // 2. Se houver notas de PDF, garantir a conferência da IA para 100% delas
+      // 2. Se houver notas de PDF, garantir a conferência da IA para 100% delas alimentando com o peso fiscal
       if (pdfFiles.length > 0) {
         const itemsToAudit = pdfFiles.map((f) => {
-          const pesoLiquido = f.nfeData?.transportador?.pesoLiquido ? Number(f.nfeData.transportador.pesoLiquido) : 0;
-          const sumItensQtd = f.nfeData?.itens?.reduce((acc, i) => acc + (Number(i.quantidade) || 0), 0);
-          const initialQtd = (pesoLiquido && pesoLiquido > 0)
-            ? pesoLiquido
-            : (sumItensQtd && sumItensQtd > 0 ? sumItensQtd : (Number(f.nfeData?.transportador?.quantidade) || 0));
+          const pesoFiscal = extrairPesoFiscalDaNota(f);
 
           return {
             id: f.nfeData?.chaveAcesso || f.fileName,
@@ -1064,7 +1148,7 @@ export function XMLConverter() {
             chave: f.nfeData?.chaveAcesso,
             numero: f.nfeData?.numero,
             serie: f.nfeData?.serie,
-            pesoLido: initialQtd,
+            pesoLido: pesoFiscal,
             snippet: f.rawSnippet || f.parsedData?.rawSnippet || '',
             xmlContent: f.xmlContent,
             isPdf: true,
@@ -1075,7 +1159,7 @@ export function XMLConverter() {
         setAiAuditMap(currentAuditMap);
       }
 
-      // 3. Montar dados para exportação com Quantidade sempre conferida pela IA para notas em PDF
+      // 3. Montar dados para exportação com Peso Fiscal idêntico à CCT
       const dataToExport = [];
       const divergentDataToExport: any[][] = [];
       const aiAuditReportRows: any[][] = [];
@@ -1098,6 +1182,8 @@ export function XMLConverter() {
         "Numero NFe",
         "Série",
         "Data Emissão",
+        "CFOP",
+        "Peso Fiscal",
         "Quantidade",
         "Quantidade (Conferida por IA)",
         "Status Conferência IA",
@@ -1106,6 +1192,7 @@ export function XMLConverter() {
         "Valor Total (R$)",
         "Terminal de Entrega",
         "Transbordo",
+        "CNPJ Transbordo",
         "Retirada",
         "Tipo Produto"
       ];
@@ -1128,11 +1215,14 @@ export function XMLConverter() {
         "Numero NFe",
         "Série",
         "Data Emissão",
+        "CFOP",
+        "Peso Fiscal",
         "Quantidade (Conferida)",
         "Status Conferência IA",
         "Valor Total (R$)",
         "Terminal de Entrega",
-        "Transbordo"
+        "Transbordo",
+        "CNPJ Transbordo"
       ];
 
       const aiReportHeaders = [
@@ -1160,50 +1250,77 @@ export function XMLConverter() {
             file.nfeData.destinatario.cpfCnpj
           );
 
-          const pesoLiquido = file.nfeData.transportador?.pesoLiquido ? Number(file.nfeData.transportador.pesoLiquido) : 0;
-          const sumItensQtd = file.nfeData.itens?.reduce((acc, i) => acc + (Number(i.quantidade) || 0), 0);
-          const initialQtd = (pesoLiquido && pesoLiquido > 0)
-            ? pesoLiquido
-            : (sumItensQtd && sumItensQtd > 0 ? sumItensQtd : (Number(file.nfeData.transportador?.quantidade) || 0));
+          // Extrair peso fiscal exato da nota (mesma lógica do Exportar CCT)
+          const pesoFiscal = extrairPesoFiscalDaNota(file);
 
-          let quantidadeFinal = initialQtd;
-          let quantidadeIaExport: any = 'N/A (XML Original)';
-          let statusIaExport = 'XML Original';
-          let detalhesIaExport = '';
+          let quantidadeFinal = pesoFiscal;
+          let quantidadeIaExport: any = isPdf ? pesoFiscal : 'N/A (XML Original)';
+          let statusIaExport = isPdf ? 'Peso Fiscal DANFE' : 'XML Original';
+          let detalhesIaExport = isPdf ? 'Peso fiscal obtido da quantidade do produto na DANFE' : '';
 
           if (isPdf) {
-            const conf = obterQuantidadeConferidaIA(mainId, initialQtd, currentAuditMap, undefined, file.fileName);
-            quantidadeFinal = conf.quantidade;
-            quantidadeIaExport = conf.quantidade;
-            statusIaExport = conf.status;
-            detalhesIaExport = conf.explicacao;
+            const conf = obterQuantidadeConferidaIA(mainId, pesoFiscal, currentAuditMap, undefined, file.fileName);
+            if (conf?.explicacao) {
+              detalhesIaExport = conf.explicacao;
+            }
 
             const itemAudit = currentAuditMap[mainId] || currentAuditMap[file.fileName];
             aiAuditReportRows.push([
-              file.fileName,
+              getArquivoExportName(file),
               file.nfeData.numero,
               key,
-              initialQtd,
-              conf.quantidade,
-              conf.status,
-              itemAudit?.veredito || 'Quantidade conferida pela IA',
-              conf.explicacao,
+              pesoFiscal,
+              pesoFiscal,
+              'OK',
+              itemAudit?.veredito || 'Peso fiscal apurado da DANFE',
+              detalhesIaExport,
               itemAudit?.confianca || 'ALTA',
-              itemAudit?.modoUtilizado || 'GEMINI_IA'
+              itemAudit?.modoUtilizado || 'DANFE_PESO_FISCAL'
             ]);
           }
 
-          const emitCNPJ = file.nfeData.emitente?.cnpj || vCNPJ.emitenteCnpjRaw || "N/I";
-          const emitNome = file.nfeData.emitente?.nome || "N/I";
-          const destCNPJ = file.nfeData.destinatario?.cpfCnpj || vCNPJ.destinatarioCnpjRaw || "NÃO INFORMADO";
-          const destNome = file.nfeData.destinatario?.nome || "NÃO INFORMADO";
+          const details = getNoteDetails(file);
+
+          const emitCNPJ = details.emitCNPJ || file.nfeData.emitente?.cnpj || vCNPJ.emitenteCnpjRaw || "N/I";
+          const emitNome = details.emitNome && details.emitNome !== "Não informado" ? details.emitNome : (file.nfeData.emitente?.nome || "N/I");
+          
+          let destCNPJ = details.destCNPJ || file.nfeData.destinatario?.cpfCnpj || vCNPJ.destinatarioCnpjRaw || "";
+          if (destCNPJ === "NÃO INFORMADO") destCNPJ = "";
+
+          const rawFinalDestNome = [details.destNome, file.nfeData.destinatario?.nome, file.parsedData?.destNome].find(
+            (name) => name && name !== "Não informado" && name !== "DESTINATÁRIO NÃO IDENTIFICADO" && name !== "NÃO INFORMADO"
+          ) || "";
+          let finalDestNome = rawFinalDestNome === "CNPJ NÃO CADASTRADO" ? "" : rawFinalDestNome;
+
+          if (!finalDestNome && destCNPJ) {
+            const cad = resolveDestinatarioCadastro(undefined, destCNPJ);
+            if (cad?.nome) finalDestNome = cad.nome;
+          }
+
+          if (!finalDestNome && rawFinalDestNome === "CNPJ NÃO CADASTRADO") {
+            finalDestNome = rawFinalDestNome;
+          }
+
+          if ((!finalDestNome || finalDestNome === "Não informado" || finalDestNome === "DESTINATÁRIO NÃO IDENTIFICADO") && emitNome && emitNome !== "N/I" && emitNome !== "Não informado") {
+            finalDestNome = emitNome.toUpperCase();
+          }
+
+          const destNome = finalDestNome && finalDestNome !== "Não informado" ? finalDestNome : "NÃO INFORMADO";
+          const finalDestCnpjFormatted = destCNPJ || "NÃO INFORMADO";
+
+          const terminalEntrega = details.terminal && details.terminal !== "Não Informado" ? details.terminal : (file.nfeData.terminalEntrega || "Não Informado");
+          const transbordo = details.transbordo || "Não Informado";
+          const transbordoCnpj = details.transbordoCnpj || "-";
+          const retirada = details.retirada || file.nfeData.retirada || "-";
+          const tipoProduto = details.produto || file.nfeData.tipoProduto || "-";
+          const cfop = details.cfop && details.cfop !== "-" ? details.cfop : extractCfopFromNote(file);
 
           const rowData = [
-            file.fileName,
+            getArquivoExportName(file),
             isPdf ? 'PDF' : 'XML',
             key,
             vCNPJ.chaveCnpj || "N/I",
-            destCNPJ,
+            finalDestCnpjFormatted,
             destNome,
             getDestinatarioNomenclatureByCnpj(destCNPJ) || '-',
             getRemetenteNomenclatureByCnpj(emitCNPJ) || '-',
@@ -1216,27 +1333,30 @@ export function XMLConverter() {
             file.nfeData.numero,
             file.nfeData.serie || "",
             file.nfeData.dataEmissao,
-            quantidadeFinal, // Quantidade sempre exportada via conferência da IA para PDFs!
+            cfop,
+            pesoFiscal, // Peso Fiscal (idêntico ao Exportar CCT)
+            pesoFiscal, // Quantidade
             quantidadeIaExport,
             statusIaExport,
             detalhesIaExport,
-            isPdf ? initialQtd : quantidadeFinal,
+            pesoFiscal, // Quantidade Original (Sistema)
             file.nfeData.impostos.valorTotal,
-            file.nfeData.terminalEntrega,
-            file.nfeData.transbordo,
-            file.nfeData.retirada,
-            file.nfeData.tipoProduto
+            terminalEntrega,
+            transbordo,
+            transbordoCnpj,
+            retirada,
+            tipoProduto
           ];
 
           dataToExport.push(rowData);
 
           if (vCNPJ.confrontoChaveXDest === 'DIVERGENTES' || !vCNPJ.isValid) {
             divergentDataToExport.push([
-              file.fileName,
+              getArquivoExportName(file),
               isPdf ? 'PDF' : 'XML',
               key,
               vCNPJ.chaveCnpj || "N/I",
-              destCNPJ,
+              finalDestCnpjFormatted,
               destNome,
               getDestinatarioNomenclatureByCnpj(destCNPJ) || '-',
               getRemetenteNomenclatureByCnpj(emitCNPJ) || '-',
@@ -1249,11 +1369,14 @@ export function XMLConverter() {
               file.nfeData.numero,
               file.nfeData.serie || "",
               file.nfeData.dataEmissao,
-              quantidadeFinal,
+              cfop,
+              pesoFiscal, // Peso Fiscal
+              pesoFiscal, // Quantidade (Conferida)
               statusIaExport,
               file.nfeData.impostos.valorTotal,
-              file.nfeData.terminalEntrega,
-              file.nfeData.transbordo
+              terminalEntrega,
+              transbordo,
+              transbordoCnpj
             ]);
           }
         }
@@ -1295,14 +1418,23 @@ export function XMLConverter() {
       for (const file of successfulFiles) {
         if (file.nfeData && file.nfeData.itens) {
           const isPdf = file.isPdf || file.fileType === 'pdf' || file.fileName.toLowerCase().endsWith('.pdf') || !file.xmlContent?.startsWith('<?xml');
-          const key = file.nfeData.chaveAcesso;
-          const mainId = key || file.fileName;
-          const conf = isPdf ? obterQuantidadeConferidaIA(mainId, 0, currentAuditMap, undefined, file.fileName) : null;
+          const pesoFiscal = extrairPesoFiscalDaNota(file);
 
           file.nfeData.itens.forEach((item) => {
-            const itemQtd = (isPdf && conf && conf.quantidade > 0 && (file.nfeData!.itens.length === 1 || Number(item.quantidade) === 0))
-              ? conf.quantidade
-              : item.quantidade;
+            const parsedProductQuantity = Number(file.parsedData?.prodQCom) || 0;
+            const parsedProductUnit = String(file.parsedData?.prodUCom || item.unidade || '').trim().toUpperCase();
+            const isTonnes = /^(TON|TONELADA|TONELADAS|TO|T)$/.test(parsedProductUnit);
+
+            let itemQtd = Number(item.quantidade) || 0;
+            if (isPdf) {
+              if (parsedProductQuantity > 0) {
+                itemQtd = parsedProductQuantity * (isTonnes ? 1000 : 1);
+              } else if (pesoFiscal > 0 && file.nfeData!.itens.length === 1) {
+                itemQtd = pesoFiscal;
+              }
+            } else if (isTonnes && itemQtd > 0 && itemQtd < 500) {
+              itemQtd = itemQtd * 1000;
+            }
 
             itemsDataToExport.push([
               file.nfeData!.chaveAcesso,
@@ -1315,7 +1447,7 @@ export function XMLConverter() {
               item.unidade,
               item.valorUnitario,
               item.valorTotal,
-              isPdf ? 'Conferido por IA' : 'Original XML'
+              isPdf ? 'DANFE (Peso Fiscal)' : 'Original XML'
             ]);
           });
         }
@@ -1327,11 +1459,18 @@ export function XMLConverter() {
         XLSX.utils.book_append_sheet(workbook, itemsWorksheet, "Itens das Notas");
       }
 
-      XLSX.writeFile(workbook, `relatorio_nfe_${Date.now()}.xlsx`);
+      const sanitizedCompositionName = activeCompositionName
+        .trim()
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/\s+/g, '-');
+      const excelFileName = sanitizedCompositionName
+        ? `${sanitizedCompositionName}.xlsx`
+        : `relatorio_nfe_${Date.now()}.xlsx`;
+      XLSX.writeFile(workbook, excelFileName);
       logRealtimeActivity(
         'export_excel',
         'Exportação de Relatório em Excel com IA',
-        `Exportou relatório analítico contendo ${successfulFiles.length} notas (${pdfFiles.length} conferidas pela IA) em planilha Excel (.xlsx).`,
+        `Exportou relatório analítico contendo ${successfulFiles.length} notas (${pdfFiles.length} conferidas pela IA) em planilha Excel (${excelFileName}).`,
         { filesCount: successfulFiles.length, pdfCount: pdfFiles.length }
       );
     } catch (err: any) {
@@ -1339,6 +1478,176 @@ export function XMLConverter() {
       alert('Ocorreu um erro ao exportar para Excel: ' + (err.message || 'Falha ao processar'));
     } finally {
       setIsExportingExcelWithAI(false);
+    }
+  };
+
+  const handleDownloadCCT = async () => {
+    const successfulFiles = files.filter((f) => f.nfeData !== null || f.parsedData !== null);
+    if (successfulFiles.length === 0) {
+      alert("Nenhuma nota processada com sucesso para exportar CCT.");
+      return;
+    }
+
+    const cctFiles = successfulFiles.filter((file) => {
+      const issuerName = [file.nfeData?.emitente?.nome, file.parsedData?.emitNome]
+        .filter((value): value is string => typeof value === 'string')
+        .join(' ');
+      const issuerCnpj = [file.nfeData?.emitente?.cnpj, file.parsedData?.emitCNPJ]
+        .filter((value): value is string => typeof value === 'string')
+        .join(' ')
+        .replace(/\D/g, '');
+
+      return !/CARGILL/i.test(issuerName) && !issuerCnpj.startsWith('60498706');
+    });
+
+    if (cctFiles.length === 0) {
+      alert("As notas processadas são da Cargill e não serão incluídas na exportação CCT.");
+      return;
+    }
+
+    setIsExportingCCT(true);
+    try {
+      let currentAuditMap = { ...aiAuditMap };
+      const pdfFiles = cctFiles.filter(
+        (f) => f.isPdf || f.fileType === 'pdf' || f.fileName.toLowerCase().endsWith('.pdf') || !f.xmlContent?.startsWith('<?xml')
+      );
+
+      // Se houver notas de PDF, garantir a conferência da IA para apuração exata do peso
+      if (pdfFiles.length > 0) {
+        const itemsToAudit = pdfFiles.map((f) => {
+          const pesoLiquido = f.nfeData?.transportador?.pesoLiquido ? Number(f.nfeData.transportador.pesoLiquido) : 0;
+          const sumItensQtd = f.nfeData?.itens?.reduce((acc, i) => acc + (Number(i.quantidade) || 0), 0);
+          const initialQtd = (pesoLiquido && pesoLiquido > 0)
+            ? pesoLiquido
+            : (sumItensQtd && sumItensQtd > 0 ? sumItensQtd : (Number(f.nfeData?.transportador?.quantidade) || 0));
+
+          return {
+            id: f.nfeData?.chaveAcesso || f.fileName,
+            fileName: f.fileName,
+            chave: f.nfeData?.chaveAcesso,
+            numero: f.nfeData?.numero,
+            serie: f.nfeData?.serie,
+            pesoLido: initialQtd,
+            snippet: f.rawSnippet || f.parsedData?.rawSnippet || '',
+            xmlContent: f.xmlContent,
+            isPdf: true,
+          };
+        });
+
+        currentAuditMap = await conferirQuantidadesNotasPdfComIA(itemsToAudit, currentAuditMap);
+        setAiAuditMap(currentAuditMap);
+      }
+
+      // Deduplicação sem duplicatas baseada na Chave de Acesso
+      const uniqueCctMap = new Map<string, { chave: string; dataEmissao: string; pesoFiscal: number }>();
+
+      for (const file of cctFiles) {
+        const nfe = file.nfeData;
+        const parsed = file.parsedData;
+        if (!nfe && !parsed) continue;
+
+        // Chave de acesso limpa (apenas dígitos)
+        const rawDigits = (nfe?.chaveAcesso || parsed?.chave || '').replace(/\D/g, '').trim();
+        const cleanKey = rawDigits.length === 44 ? rawDigits : (nfe?.chaveAcesso || parsed?.chave || '').trim();
+
+        // Identificador único para deduplicação (se tiver 44 dígitos usa a chave; senão usa numero+serie ou fileName)
+        const dedupKey = (cleanKey && cleanKey.length === 44)
+          ? cleanKey
+          : (nfe?.numero ? `${nfe.numero}_${nfe.serie || '0'}` : file.fileName);
+
+        // Data de emissão
+        const rawDate = nfe?.dataEmissao || parsed?.dhEmi || parsed?.dataEmissao || '';
+        let dataEmissao = rawDate ? String(rawDate).trim() : '';
+        if (/^\d{4}-\d{2}-\d{2}/.test(dataEmissao)) {
+          const [y, m, d] = dataEmissao.substring(0, 10).split('-');
+          dataEmissao = `${d}/${m}/${y}`;
+        } else if (/^\d{2}\/\d{2}\/\d{4}/.test(dataEmissao)) {
+          dataEmissao = dataEmissao.substring(0, 10);
+        }
+        if (!dataEmissao && cleanKey.length === 44) {
+          const aamm = cleanKey.substring(2, 6);
+          dataEmissao = `01/${aamm.substring(2, 4)}/20${aamm.substring(0, 2)}`;
+        }
+
+        // Valores fracionários estão em toneladas e devem ser convertidos para kg; inteiros já estão em kg.
+        const pesoFiscalExtraido = extrairPesoFiscalDaNota(file);
+        const pesoFiscal = Number.isInteger(pesoFiscalExtraido)
+          ? pesoFiscalExtraido
+          : Math.round(pesoFiscalExtraido * 1000);
+
+        // Garantir inclusão sem duplicatas (prioriza a entrada com peso > 0)
+        if (!uniqueCctMap.has(dedupKey)) {
+          uniqueCctMap.set(dedupKey, {
+            chave: cleanKey || 'SEM CHAVE',
+            dataEmissao: dataEmissao || '-',
+            pesoFiscal: Number(pesoFiscal) || 0,
+          });
+        } else if (pesoFiscal > 0 && uniqueCctMap.get(dedupKey)?.pesoFiscal === 0) {
+          uniqueCctMap.set(dedupKey, {
+            chave: cleanKey || uniqueCctMap.get(dedupKey)!.chave,
+            dataEmissao: dataEmissao || uniqueCctMap.get(dedupKey)!.dataEmissao,
+            pesoFiscal: Number(pesoFiscal),
+          });
+        }
+      }
+
+      // Monta as linhas da planilha CCT com as colunas Chave, Data de Emissão e Peso Fiscal
+      const headers = ["Chave", "Data de Emissão", "Peso Fiscal"];
+      const cctRows: any[][] = [headers];
+
+      for (const item of uniqueCctMap.values()) {
+        cctRows.push([
+          item.chave,
+          item.dataEmissao,
+          item.pesoFiscal,
+        ]);
+      }
+
+      const worksheet = XLSX.utils.aoa_to_sheet(cctRows);
+
+      // Forçar células de Chave e Data como texto explícito ('s') para nunca virar notação científica no Excel
+      const range = XLSX.utils.decode_range(worksheet['!ref'] || 'A1:C1');
+      for (let R = 1; R <= range.e.r; ++R) {
+        const cellChave = XLSX.utils.encode_cell({ r: R, c: 0 });
+        if (worksheet[cellChave]) {
+          worksheet[cellChave].t = 's';
+          worksheet[cellChave].z = '@';
+        }
+        const cellData = XLSX.utils.encode_cell({ r: R, c: 1 });
+        if (worksheet[cellData]) {
+          worksheet[cellData].t = 's';
+          worksheet[cellData].z = '@';
+        }
+        const cellPeso = XLSX.utils.encode_cell({ r: R, c: 2 });
+        if (worksheet[cellPeso] && typeof worksheet[cellPeso].v === 'number') {
+          worksheet[cellPeso].t = 'n';
+        }
+      }
+
+      // Largura confortável das colunas
+      worksheet['!cols'] = [
+        { wch: 50 }, // Chave
+        { wch: 18 }, // Data de Emissão
+        { wch: 18 }, // Peso Fiscal
+      ];
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "CCT");
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(workbook, `cct_notas_${todayStr}.xlsx`);
+
+      logRealtimeActivity(
+        'export_excel',
+        'Exportação de Planilha CCT',
+        `Exportou planilha CCT contendo ${uniqueCctMap.size} nota(s) consolidada(s) sem duplicatas.`,
+        { uniqueCount: uniqueCctMap.size, totalFiles: cctFiles.length }
+      );
+    } catch (err: any) {
+      console.error('Erro na exportação para CCT:', err);
+      alert('Ocorreu um erro ao exportar CCT: ' + (err.message || 'Falha ao processar'));
+    } finally {
+      setIsExportingCCT(false);
     }
   };
 
@@ -1361,54 +1670,134 @@ export function XMLConverter() {
     })
   }
 
-  const successCount = files.filter((f) => f.nfeData !== null).length
-  const errorCount = files.filter((f) => f.error !== null).length
+  const successCount = useMemo(() => files.filter((f) => f.nfeData !== null).length, [files])
+  const errorCount = useMemo(() => files.filter((f) => f.error !== null).length, [files])
 
-  const totalValor = files.reduce((acc, f) => acc + (f.nfeData?.impostos?.valorTotal || 0), 0)
-  const totalPesoLiquido = files.reduce((acc, f) => {
-    const raw = f.nfeData?.transportador?.pesoLiquido || '0'
-    const num = parseFloat(String(raw).replace(/\./g, '').replace(',', '.'))
-    return acc + (isNaN(num) ? 0 : num)
-  }, 0)
-  const totalPesoBruto = files.reduce((acc, f) => {
-    const raw = f.nfeData?.transportador?.pesoBruto || '0'
-    const num = parseFloat(String(raw).replace(/\./g, '').replace(',', '.'))
-    return acc + (isNaN(num) ? 0 : num)
-  }, 0)
-  const divergentCount = files.filter((f) => {
-    if (!f.nfeData) return false
-    const v = f.nfeData.verificacaoCNPJ || verifyChaveCNPJ(
-      f.nfeData.chaveAcesso,
-      f.nfeData.emitente.cnpj,
-      f.nfeData.destinatario.cpfCnpj
-    )
-    return v.confrontoChaveXDest === 'DIVERGENTES'
-  }).length
+  const divergentCount = useMemo(() => {
+    if (isProcessing) return 0
 
-  const filteredFiles = files.filter((f) => {
-    if (!listFilterTerm.trim()) return true
-    const term = listFilterTerm.toLowerCase()
-    const n = f.nfeData
-    const fileName = f.fileName.toLowerCase()
-    if (fileName.includes(term)) return true
-    if (!n) return false
+    return files.filter((f) => {
+      if (!f.nfeData) return false
+      const v = f.nfeData.verificacaoCNPJ || verifyChaveCNPJ(
+        f.nfeData.chaveAcesso,
+        f.nfeData.emitente.cnpj,
+        f.nfeData.destinatario.cpfCnpj
+      )
+      return v.confrontoChaveXDest === 'DIVERGENTES'
+    }).length
+  }, [files, isProcessing])
+  const isSummaryModule = [
+    'conversor-resumo-rumo',
+    'conversor-resumo-vli',
+    'conversor-resumo-mrs',
+  ].includes(converterMode)
+  const requestedModule = new URLSearchParams(window.location.search).get('module')
+
+  if (requestedModule === 'conference-tools') {
     return (
-      (n.numero && n.numero.toLowerCase().includes(term)) ||
-      (n.chaveAcesso && n.chaveAcesso.toLowerCase().includes(term)) ||
-      (n.emitente?.nome && n.emitente.nome.toLowerCase().includes(term)) ||
-      (n.emitente?.cnpj && n.emitente.cnpj.includes(term)) ||
-      (n.destinatario?.nome && n.destinatario.nome.toLowerCase().includes(term)) ||
-      (n.destinatario?.cpfCnpj && n.destinatario.cpfCnpj.includes(term)) ||
-      (n.terminalEntrega && n.terminalEntrega.toLowerCase().includes(term)) ||
-      (n.transbordo && n.transbordo.toLowerCase().includes(term)) ||
-      (n.retirada && n.retirada.toLowerCase().includes(term)) ||
-      n.itens.some((it) => it.descricao && it.descricao.toLowerCase().includes(term))
+      <main className="min-h-screen bg-background p-3 sm:p-4 lg:p-6">
+        <div className="mx-auto w-full max-w-7xl">
+          <ConferenceToolsTab />
+        </div>
+      </main>
     )
-  })
+  }
+
+  if (requestedModule === 'documentation') {
+    return (
+      <main className="min-h-screen bg-background p-3 sm:p-4 lg:p-6">
+        <div className="mx-auto w-full max-w-7xl">
+          <DocumentationPanel />
+        </div>
+      </main>
+    )
+  }
+
+  if (requestedModule === 'realtime-monitor' && isRealtimeAdmin) {
+    return (
+      <main className="min-h-screen bg-background p-3 sm:p-4 lg:p-6">
+        <div className="mx-auto w-full max-w-none">
+          <RealtimeMonitor />
+        </div>
+      </main>
+    )
+  }
 
   return (
-    <div className='min-h-screen bg-background p-4 md:p-8'>
-      <div className={`mx-auto transition-all ${converterMode === 'mdf-x-excel' || converterMode === 'conversor-resumo-rumo' ? 'max-w-6xl xl:max-w-7xl' : 'max-w-5xl lg:max-w-6xl'}`}>
+    <div className='min-h-screen bg-background p-3 sm:p-4 lg:p-6'>
+      <Dialog
+        open={isCompositionDialogOpen}
+        onOpenChange={(open) => {
+          setIsCompositionDialogOpen(open)
+          if (!open) setPendingCompositionUpload(null)
+        }}
+      >
+        <DialogContent>
+          <form onSubmit={handleCompositionSubmit} className="space-y-5">
+            <DialogHeader>
+              <DialogTitle>Nome da composição</DialogTitle>
+              <DialogDescription>
+                Informe a composição e selecione a ferrovia deste lote. O nome e a quantidade de notas processadas aparecerão na linha do tempo do Monitor Realtime.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <label htmlFor="composition-name" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Composição
+              </label>
+              <Input
+                id="composition-name"
+                value={compositionName}
+                onChange={(event) => setCompositionName(event.target.value)}
+                placeholder="Ex.: Trem Expresso 123"
+                maxLength={60}
+                autoFocus
+                required
+              />
+              {pendingCompositionUpload && (
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {pendingCompositionUpload.files.length} arquivo(s) selecionado(s) para processamento.
+                </p>
+              )}
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="composition-railway" className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                Ferrovia
+              </label>
+              <select
+                id="composition-railway"
+                value={selectedRailway}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setSelectedRailway(value === 'RUMO' || value === 'VLI' || value === 'MRS' ? value : '')
+                }}
+                required
+                className="flex h-10 w-full rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+              >
+                <option value="">Selecione a ferrovia</option>
+                <option value="RUMO">RUMO</option>
+                <option value="VLI">VLI</option>
+                <option value="MRS">MRS</option>
+              </select>
+            </div>
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setIsCompositionDialogOpen(false)
+                  setPendingCompositionUpload(null)
+                }}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={!compositionName.trim() || !selectedRailway}>
+                Processar notas
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      <div className='mx-auto w-full max-w-none transition-all'>
         {/* Header Principal com Perfil do Operador Firebase */}
         <div className='mb-6 flex flex-col sm:flex-row items-center justify-between gap-4 pb-4 border-b border-zinc-200/80 dark:border-zinc-800'>
           <div className='flex items-center gap-3 text-center sm:text-left'>
@@ -1423,13 +1812,138 @@ export function XMLConverter() {
           </div>
 
           <div className='flex items-center gap-2'>
+            {files.length > 0 && !isProcessing && !isConferenceWorkspaceOpen && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isOpeningConferenceWorkspace}
+                aria-busy={isOpeningConferenceWorkspace}
+                onClick={() => {
+                  setIsOpeningConferenceWorkspace(true)
+                  window.setTimeout(() => {
+                    setIsConferenceWorkspaceOpen(true)
+                    setIsOpeningConferenceWorkspace(false)
+                  }, 120)
+                }}
+                className="module-attention gap-1.5 border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200 dark:border-rose-700 dark:bg-rose-950 dark:text-rose-100"
+                title={isOpeningConferenceWorkspace ? "Abrindo módulos de conferência" : "Reabrir módulos de conferência"}
+              >
+                {isOpeningConferenceWorkspace
+                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  : <Eye className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">
+                  {isOpeningConferenceWorkspace ? "Abrindo módulos..." : "Ver módulos"}
+                </span>
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => openModuleInNewTab('conference-tools')}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                converterMode === 'conference-tools'
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'
+                  : 'border-zinc-200/80 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40'
+              }`}
+              title="Abrir Ferramentas de Conferência"
+            >
+              <Wrench className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Ferramentas</span>
+            </button>
+            {isRealtimeAdmin && (
+              <button
+                type="button"
+                onClick={() => openModuleInNewTab('realtime-monitor')}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                  converterMode === 'realtime-monitor'
+                    ? 'border-purple-300 bg-purple-50 text-purple-700 dark:border-purple-700 dark:bg-purple-950/50 dark:text-purple-300'
+                    : 'border-zinc-200/80 bg-white text-purple-600 hover:bg-purple-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-purple-300 dark:hover:bg-purple-950/40'
+                }`}
+                title="Abrir Monitor Realtime"
+              >
+                <Radio className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Monitor Realtime</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => openModuleInNewTab('documentation')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-zinc-200/80 bg-white px-2.5 text-xs font-bold text-indigo-600 transition-colors hover:bg-indigo-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
+              title="Abrir Manual e Guia de Instruções do Sistema"
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden sm:inline">Guia de Uso</span>
+            </button>
             <UserProfileHeader />
           </div>
         </div>
 
+        <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-3" role="tablist" aria-label="Módulos principais">
+          {([
+            { id: 'rumo', label: 'Resumo Rumo', mode: 'conversor-resumo-rumo', activeStyle: 'border-teal-400 bg-white text-zinc-900 shadow-xs ring-1 ring-teal-400/30 dark:border-teal-500 dark:bg-zinc-800 dark:text-zinc-50', presence: 'Conversor Resumo Rumo' },
+            { id: 'vli', label: 'Resumo VLI', mode: 'conversor-resumo-vli', activeStyle: 'border-sky-400 bg-white text-zinc-900 shadow-xs ring-1 ring-sky-400/30 dark:border-sky-500 dark:bg-zinc-800 dark:text-zinc-50', presence: 'Desmembre Resumo VLI' },
+            { id: 'mrs', label: 'Resumo MRS', mode: 'conversor-resumo-mrs', activeStyle: 'border-emerald-400 bg-white text-zinc-900 shadow-xs ring-1 ring-emerald-400/30 dark:border-emerald-500 dark:bg-zinc-800 dark:text-zinc-50', presence: 'Resumo MRS' },
+          ] as const).map((module) => (
+            <button
+              key={module.id}
+              type="button"
+              role="tab"
+              aria-selected={activeModule === module.id}
+              onClick={() => {
+                setActiveModule(module.id)
+                setConverterMode(module.mode)
+                updatePresence(module.presence)
+              }}
+              className={`rounded-xl border px-4 py-3 text-left text-sm font-bold transition-colors cursor-pointer ${
+                activeModule === module.id
+                  ? module.activeStyle
+                  : 'border-zinc-200 bg-white/60 text-zinc-600 hover:bg-white dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {module.label}
+            </button>
+          ))}
+        </div>
+
+        {activeModule === 'mrs' && (
+          <div className="mb-6 flex flex-wrap gap-2" role="tablist" aria-label="Recursos do Resumo MRS">
+            {([
+              { mode: 'conversor-resumo-mrs', label: 'Resumo MRS', icon: FileSpreadsheet, presence: 'Resumo MRS' },
+              { mode: 'mrs-guided', label: 'Fluxo guiado', icon: TrainTrack, presence: 'Fluxo Guiado MRS' },
+              { mode: 'mdf-x-excel', label: 'MDF x Vagões', icon: TrainTrack, presence: 'MDF x EXCEL (Vagões)' },
+            ] as const).map((section) => {
+              const Icon = section.icon
+              const isSelected = converterMode === section.mode
+              return (
+                <button
+                  key={section.mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    setConverterMode(section.mode)
+                    if (section.mode === 'mrs-guided') {
+                      setMrsGuidedStep(1)
+                    }
+                    updatePresence(section.presence)
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'
+                      : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {section.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         {/* Seletor de Módulos (Menu Principal Intuitivo e Unificado) */}
-        <div className="mb-6">
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isRealtimeAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5'} gap-2.5 bg-zinc-100/80 dark:bg-zinc-900 p-1.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800`}>
+        <div className="hidden">
+          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isRealtimeAdmin ? 'lg:grid-cols-8' : 'lg:grid-cols-7'} gap-2.5 bg-zinc-100/80 dark:bg-zinc-900 p-1.5 rounded-2xl border border-zinc-200/80 dark:border-zinc-800`}>
             <button
               onClick={() => {
                 setConverterMode('xml-to-pdf')
@@ -1456,7 +1970,6 @@ export function XMLConverter() {
               onClick={() => {
                 setConverterMode('mrs-guided')
                 setMrsGuidedStep(1)
-                setActiveTab('list')
                 updatePresence('Fluxo Guiado MRS')
               }}
               className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
@@ -1522,6 +2035,28 @@ export function XMLConverter() {
 
             <button
               onClick={() => {
+                setConverterMode('conversor-resumo-mrs')
+                updatePresence('Resumo MRS')
+              }}
+              className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
+                converterMode === 'conversor-resumo-mrs'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 border-emerald-400 dark:border-emerald-500 shadow-xs ring-1 ring-emerald-400/30'
+                  : 'bg-transparent border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-white/50 dark:hover:bg-zinc-800/50'
+              }`}
+            >
+              <div className="flex items-center gap-2 mb-1 w-full">
+                <div className={`p-1.5 rounded-lg ${converterMode === 'conversor-resumo-mrs' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
+                  <FileSpreadsheet className="h-4 w-4" />
+                </div>
+                <span className="text-xs font-bold truncate">Resumo MRS</span>
+              </div>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
+                Excel & Desmembres
+              </span>
+            </button>
+
+            <button
+              onClick={() => {
                 setConverterMode('mdf-x-excel')
                 updatePresence('MDF x EXCEL (Vagões)')
               }}
@@ -1542,12 +2077,28 @@ export function XMLConverter() {
               </span>
             </button>
 
+            <button
+              onClick={() => openModuleInNewTab('conference-tools')}
+              className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
+                converterMode === 'conference-tools'
+                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 border-indigo-300 dark:border-indigo-600 shadow-xs'
+                  : 'bg-transparent border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-white/50 dark:hover:bg-zinc-800/50'
+              }`}
+            >
+              <div className="flex items-center gap-2 mb-1 w-full">
+                <div className={`p-1.5 rounded-lg ${converterMode === 'conference-tools' ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
+                  <Wrench className="h-4 w-4" />
+                </div>
+                <span className="text-xs font-bold truncate">Ferramentas de Conferência</span>
+              </div>
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
+                Comparar e validar chaves
+              </span>
+            </button>
+
             {isRealtimeAdmin && (
               <button
-                onClick={() => {
-                  setConverterMode('realtime-monitor')
-                  updatePresence('Monitoramento em Tempo Real')
-                }}
+                onClick={() => openModuleInNewTab('realtime-monitor')}
                 className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
                   converterMode === 'realtime-monitor'
                     ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 border-purple-400 dark:border-purple-600 shadow-xs ring-1 ring-purple-400/30'
@@ -1575,27 +2126,6 @@ export function XMLConverter() {
               </button>
             )}
 
-            <button
-              onClick={() => {
-                setConverterMode('documentation')
-                updatePresence('Guia de Uso & Regras')
-              }}
-              className={`flex flex-col items-start p-3 rounded-xl transition-all text-left cursor-pointer border ${
-                converterMode === 'documentation'
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50 border-emerald-300 dark:border-emerald-600 shadow-xs'
-                  : 'bg-transparent border-transparent text-zinc-600 dark:text-zinc-400 hover:bg-white/50 dark:hover:bg-zinc-800/50'
-              }`}
-            >
-              <div className="flex items-center gap-2 mb-1 w-full">
-                <div className={`p-1.5 rounded-lg ${converterMode === 'documentation' ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-500'}`}>
-                  <BookOpen className="h-4 w-4" />
-                </div>
-                <span className="text-xs font-bold truncate">Guia de Uso</span>
-              </div>
-              <span className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
-                Manual e Dicas
-              </span>
-            </button>
           </div>
         </div>
 
@@ -1622,7 +2152,7 @@ export function XMLConverter() {
                 {mrsGuidedStep < 3 && (
                   <Button
                     size="sm"
-                    disabled={mrsGuidedStep === 1 ? files.length === 0 : !mrsGuidedExcelFile || !mrsGuidedMdfReady}
+                    disabled={mrsGuidedStep === 1 && files.length === 0}
                     onClick={() => setMrsGuidedStep((step) => (step + 1) as 1 | 2 | 3)}
                   >
                     {mrsGuidedStep === 1 ? 'Avançar para MDF x vagões' : 'Avançar para notas x Excel'}
@@ -1638,7 +2168,9 @@ export function XMLConverter() {
           </Card>
         )}
 
-        <div className={converterMode === 'xml-to-pdf' || (converterMode === 'mrs-guided' && mrsGuidedStep === 1) ? 'block' : 'hidden'}>
+        <div className={converterMode === 'mrs-guided' && mrsGuidedStep > 1 ? 'hidden' : 'block'}>
+          <div className={`grid items-start gap-6 ${isSummaryModule ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'}`}>
+            <div className="min-w-0">
           {/* Upload Area */}
           <Card className='mb-6 shadow-xs border-zinc-200 dark:border-zinc-800'>
               <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3">
@@ -1689,40 +2221,6 @@ export function XMLConverter() {
                     Testar Voz
                   </Button>
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setConverterMode('documentation')}
-                    className="text-xs h-7 px-2.5 gap-1.5 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 cursor-pointer"
-                    title="Abrir Manual e Guia de Instruções do Sistema"
-                  >
-                    <BookOpen className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    Guia de Uso
-                  </Button>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (files.length > 0) {
-                        setActiveTab('suggestions')
-                      } else {
-                        setIsSuggestionsModalOpen(true)
-                      }
-                    }}
-                    className="text-xs h-7 px-2.5 gap-1.5 text-pink-700 dark:text-pink-300 border-pink-200 dark:border-pink-800/60 bg-pink-50/60 dark:bg-pink-950/40 hover:bg-pink-100 dark:hover:bg-pink-900/60 cursor-pointer relative"
-                    title="Caixa de Sugestões, Dúvidas e Respostas da Supervisão"
-                  >
-                    <MessageSquarePlus className="h-3.5 w-3.5 text-pink-600 dark:text-pink-400 shrink-0" />
-                    <span>Caixa de Sugestões</span>
-                    {answeredSuggestionsCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[9px] font-extrabold shadow-xs">
-                        {answeredSuggestionsCount} respondida{answeredSuggestionsCount > 1 ? 's' : ''}
-                      </span>
-                    )}
-                  </Button>
                 </div>
               </CardHeader>
 
@@ -1942,7 +2440,7 @@ export function XMLConverter() {
                       <Button
                         onClick={handleDownloadExcel}
                         size='sm'
-                        disabled={isExportingExcelWithAI}
+                        disabled={isExportingExcelWithAI || isExportingCCT}
                         className='gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer shadow-xs'
                         title="Exporta planilha Excel consolidada. Para notas em PDF, a quantidade é sempre validada e corrigida pela conferência da IA."
                       >
@@ -1955,6 +2453,25 @@ export function XMLConverter() {
                           <>
                             <FileSpreadsheet className='h-4 w-4' />
                             <span>Exportar Excel (.xlsx)</span>
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        onClick={handleDownloadCCT}
+                        size='sm'
+                        disabled={isExportingCCT || isExportingExcelWithAI}
+                        className='gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer shadow-xs'
+                        title="Exporta planilha CCT (Chave, Data de Emissão e Peso Fiscal sem duplicatas)."
+                      >
+                        {isExportingCCT ? (
+                          <>
+                            <Loader2 className='h-4 w-4 animate-spin text-white' />
+                            <span>Gerando CCT...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Truck className='h-4 w-4' />
+                            <span>Exportar CCT</span>
                           </>
                         )}
                       </Button>
@@ -1986,10 +2503,65 @@ export function XMLConverter() {
             )}
           </CardContent>
         </Card>
+            </div>
+
+            <div className={isSummaryModule ? 'contents' : 'hidden'}>
+              <div className={converterMode === 'conversor-resumo-rumo' ? 'contents' : 'hidden'}>
+                <RumoConverterTab loadedFiles={files} splitLayout />
+              </div>
+              <div className={converterMode === 'conversor-resumo-vli' ? 'contents' : 'hidden'}>
+                <VliConverterTab loadedFiles={files} splitLayout />
+              </div>
+              <div className={converterMode === 'conversor-resumo-mrs' ? 'contents' : 'hidden'}>
+                <MrsConverterTab loadedFiles={files} splitLayout />
+              </div>
+            </div>
+          </div>
+
+        {isProcessing && files.length > 0 && (
+          <div
+            aria-live="polite"
+            className="mb-6 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 dark:border-indigo-900 dark:bg-indigo-950/20"
+          >
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-indigo-900 dark:text-indigo-200">
+                  Notas processadas
+                </h2>
+                <p className="text-xs text-indigo-700 dark:text-indigo-300">
+                  {successCount} concluída(s), {errorCount} com erro. O processamento continua.
+                </p>
+              </div>
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+            </div>
+            <ul className="space-y-1.5">
+              {files.slice(-8).map((file, index) => (
+                <li
+                  key={`${file.originalPath}-${file.fileName}-${index}`}
+                  className="flex items-center justify-between gap-3 rounded-lg bg-white/80 px-3 py-2 text-xs dark:bg-zinc-900/80"
+                >
+                  <span className="min-w-0 truncate text-zinc-700 dark:text-zinc-300">
+                    {file.fileName}
+                  </span>
+                  <span className={file.nfeData
+                    ? 'shrink-0 font-semibold text-emerald-700 dark:text-emerald-400'
+                    : 'shrink-0 font-semibold text-rose-700 dark:text-rose-400'}>
+                    {file.nfeData ? 'Concluída' : 'Erro'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {files.length > 8 && (
+              <p className="mt-2 text-right text-[11px] text-indigo-700 dark:text-indigo-300">
+                Exibindo as 8 mais recentes de {files.length} notas.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Painel de Indicadores Gerais (KPIs) quando há arquivos carregados */}
-        {files.length > 0 && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+        {files.length > 0 && !isProcessing && (
+          <div className="grid grid-cols-2 gap-3 mb-6">
             <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
               <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
                 Total de Notas
@@ -1997,28 +2569,6 @@ export function XMLConverter() {
               <div className="flex items-baseline gap-1">
                 <span className="text-2xl font-extrabold text-foreground">{files.length}</span>
                 <span className="text-xs text-zinc-500">docs</span>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
-              <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
-                Valor Total das Notas
-              </span>
-              <div className="text-lg sm:text-xl font-extrabold text-indigo-600 dark:text-indigo-400 truncate">
-                {formatCurrency(totalValor)}
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
-              <span className="text-[11px] font-bold text-zinc-500 dark:text-zinc-400 uppercase block mb-1">
-                Peso Líquido Total
-              </span>
-              <div className="text-lg sm:text-xl font-extrabold text-emerald-600 dark:text-emerald-400 truncate">
-                {totalPesoLiquido > 0
-                  ? `${totalPesoLiquido.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} kg`
-                  : totalPesoBruto > 0
-                  ? `${totalPesoBruto.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} kg (Bruto)`
-                  : 'N/A'}
               </div>
             </div>
 
@@ -2052,10 +2602,32 @@ export function XMLConverter() {
         )}
 
         {/* Results Area with Lateral Vertical Navigation */}
-        {files.length > 0 ? (
-          <Tabs value={activeTab} onValueChange={setActiveTab} className='w-full'>
+        {files.length > 0 && !isProcessing && (
+          <Dialog open={isConferenceWorkspaceOpen} onOpenChange={setIsConferenceWorkspaceOpen}>
+            <DialogContent className="w-[calc(100vw-2rem)] max-w-[1600px] h-[calc(100vh-2rem)] max-h-[95vh] flex flex-col overflow-hidden p-4 sm:p-6">
+              <DialogHeader className="shrink-0 border-b border-zinc-200 pb-3 pr-8 text-left dark:border-zinc-800">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <DialogTitle className="text-base font-bold">Módulos de Conferência</DialogTitle>
+                    <DialogDescription className="mt-1">
+                      Acesse os dashboards e ferramentas das {files.length} {files.length === 1 ? 'nota carregada' : 'notas carregadas'}.
+                    </DialogDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setIsConferenceWorkspaceOpen(false)}
+                    className="shrink-0 gap-1.5 text-zinc-600 dark:text-zinc-300"
+                  >
+                    <EyeOff className="h-3.5 w-3.5" />
+                    Ocultar
+                  </Button>
+                </div>
+              </DialogHeader>
+              <Tabs value={activeTab} onValueChange={handleConferenceTabChange} className='min-h-0 w-full flex-1 overflow-y-auto'>
             <div className="flex flex-col lg:flex-row items-start gap-6 w-full">
-              {/* Menu Lateral com opções empilhadas verticalmente */}
+              {/* Menu Lateral com opç��es empilhadas verticalmente */}
               <aside className="w-full lg:w-64 xl:w-72 shrink-0 lg:sticky lg:top-4 z-10">
                 <div className="p-3 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl shadow-xs space-y-1">
                   <div className="px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500 border-b border-zinc-100 dark:border-zinc-800/80 mb-2 flex items-center justify-between">
@@ -2066,25 +2638,6 @@ export function XMLConverter() {
                   </div>
 
                   <TabsList className='flex flex-col w-full h-auto bg-transparent p-0 gap-1.5'>
-                    <TabsTrigger
-                      value='list'
-                      className={`w-full justify-between text-left px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                        activeTab === 'list'
-                          ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-600 dark:text-white font-extrabold'
-                          : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/80'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <List className={`h-4 w-4 shrink-0 ${activeTab === 'list' ? 'text-white' : 'text-indigo-600 dark:text-indigo-400'}`} />
-                        <span>Lista ({files.length})</span>
-                      </div>
-                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                        activeTab === 'list' ? 'bg-white/20 text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
-                      }`}>
-                        {files.length}
-                      </span>
-                    </TabsTrigger>
-
                     <TabsTrigger
                       value='reconciliation'
                       className={`w-full justify-between text-left px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -2176,7 +2729,7 @@ export function XMLConverter() {
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
-                        <Map className={`h-4 w-4 shrink-0 ${activeTab === 'map' ? 'text-white' : 'text-purple-600 dark:text-purple-400'}`} />
+                        <MapIcon className={`h-4 w-4 shrink-0 ${activeTab === 'map' ? 'text-white' : 'text-purple-600 dark:text-purple-400'}`} />
                         <span>Mapa Logístico</span>
                       </div>
                       <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
@@ -2186,659 +2739,68 @@ export function XMLConverter() {
                       </span>
                     </TabsTrigger>
 
-                    <TabsTrigger
-                      value='suggestions'
-                      className={`w-full justify-between text-left px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                        activeTab === 'suggestions'
-                          ? 'bg-indigo-600 text-white shadow-xs dark:bg-indigo-600 dark:text-white font-extrabold'
-                          : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800/80'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <MessageSquarePlus className={`h-4 w-4 shrink-0 ${activeTab === 'suggestions' ? 'text-white' : 'text-pink-600 dark:text-pink-400'}`} />
-                        <span>Caixa de Sugestões</span>
-                      </div>
-                      {answeredSuggestionsCount > 0 ? (
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500 text-white shadow-2xs animate-pulse">
-                          {answeredSuggestionsCount} respondida{answeredSuggestionsCount > 1 ? 's' : ''}
-                        </span>
-                      ) : (
-                        <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                          activeTab === 'suggestions' ? 'bg-white/20 text-white' : 'bg-pink-50 dark:bg-pink-950/50 text-pink-600 dark:text-pink-400 border border-pink-200/60 dark:border-pink-800/40'
-                        }`}>
-                          Atendimento
-                        </span>
-                      )}
-                    </TabsTrigger>
                   </TabsList>
                 </div>
               </aside>
 
               {/* Área Principal de Conteúdo das Abas */}
               <div className="flex-1 min-w-0 w-full space-y-4">
-                <TabsContent value='list' className='space-y-4 mt-0'>
-              {/* Barra de Filtro Rápido em Tempo Real */}
-              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <Search className="h-4 w-4 text-zinc-400 shrink-0 ml-1" />
-                <input
-                  type="text"
-                  value={listFilterTerm}
-                  onChange={(e) => setListFilterTerm(e.target.value)}
-                  placeholder="Filtrar notas por número, chave, emitente, destinatário, transbordo (ex: Pradópolis), terminal..."
-                  className="w-full bg-transparent text-xs text-foreground placeholder:text-zinc-400 focus:outline-none"
+            {visitedConferenceTabs.has('reconciliation') && (
+              <TabsContent value='reconciliation'>
+                <ExcelReconciliationTab
+                  files={files}
+                  speakText={speakText}
+                  externalAuditMap={aiAuditMap}
+                  onUpdateAuditMap={setAiAuditMap}
                 />
-                {listFilterTerm && (
-                  <button
-                    type="button"
-                    onClick={() => setListFilterTerm('')}
-                    className="text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 px-2 py-0.5 rounded cursor-pointer"
-                  >
-                    Limpar
-                  </button>
-                )}
-                <span className="text-[11px] text-zinc-500 shrink-0 font-medium border-l pl-2 border-zinc-200 dark:border-zinc-700">
-                  {filteredFiles.length} de {files.length} notas
-                </span>
-              </div>
+              </TabsContent>
+            )}
 
-          {filteredFiles.length === 0 && listFilterTerm && (
-            <div className="p-8 text-center rounded-2xl bg-zinc-50 dark:bg-zinc-900/50 border border-zinc-200 dark:border-zinc-800 text-zinc-500 text-sm">
-              Nenhuma nota fiscal encontrada para o filtro "{listFilterTerm}".
-            </div>
-          )}
+            {visitedConferenceTabs.has('tools') && (
+              <TabsContent value='tools'>
+                <ConferenceToolsTab />
+              </TabsContent>
+            )}
 
-          {filteredFiles.map((processedFile, index) => {
-            const vCNPJ = processedFile.nfeData
-              ? processedFile.nfeData.verificacaoCNPJ ||
-                verifyChaveCNPJ(
-                  processedFile.nfeData.chaveAcesso,
-                  processedFile.nfeData.emitente.cnpj,
-                  processedFile.nfeData.destinatario.cpfCnpj
-                )
-              : null
-            const isDivergent = vCNPJ?.confrontoChaveXDest === 'DIVERGENTES'
+            {visitedConferenceTabs.has('dashboard') && (
+              <TabsContent value='dashboard'>
+                <Dashboard files={files} compositionName={activeCompositionName} />
+              </TabsContent>
+            )}
 
-            return (
-              <Card
-                key={index}
-                data-file-index={index}
-                className={
-                  processedFile.error
-                    ? 'border-destructive/50'
-                    : isDivergent
-                    ? 'border-rose-300 dark:border-rose-900 bg-rose-50/10'
-                    : ''
-                }
-              >
-                <CardHeader
-                  className='cursor-pointer'
-                  onClick={() =>
-                    processedFile.nfeData &&
-                    setExpandedIndex(expandedIndex === index ? null : index)
-                  }
-                >
-                  <div className='flex items-center justify-between gap-3'>
-                    <div className='flex items-center gap-3 min-w-0 flex-1'>
-                      {processedFile.error ? (
-                        <AlertCircle className='h-5 w-5 flex-shrink-0 text-destructive' />
-                      ) : isDivergent ? (
-                        <div className="rounded-full bg-rose-100 p-1.5 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400 animate-pulse shrink-0">
-                          <AlertTriangle className='h-5 w-5' />
-                        </div>
-                      ) : (
-                        <CheckCircle2 className='h-5 w-5 flex-shrink-0 text-green-600' />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <CardTitle className='text-base truncate'>
-                            {processedFile.fileName}
-                          </CardTitle>
-                          {isDivergent && (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200 border border-rose-300 dark:border-rose-800">
-                              <AlertTriangle className="h-3 w-3 text-rose-600" />
-                              CNPJ DIVERGENTE DA CHAVE
-                            </span>
-                          )}
-                          {isDivergent && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                speakText(
-                                  `Atenção! CNPJ da Chave é divergente do Destinatário na nota fiscal ${
-                                    processedFile.nfeData?.numero || processedFile.fileName
-                                  }. ${vCNPJ?.details || ''}`
-                                )
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-rose-200 text-rose-900 hover:bg-rose-300 dark:bg-rose-900/60 dark:text-rose-100 dark:hover:bg-rose-800 transition-colors cursor-pointer"
-                              title="Ouvir aviso de voz para esta nota fiscal"
-                            >
-                              <Volume2 className="h-3 w-3 text-rose-700 dark:text-rose-300 animate-pulse shrink-0" />
-                              Ouvir Alerta
-                            </button>
-                          )}
-                        </div>
-                        {processedFile.error ? (
-                          <CardDescription className='text-destructive'>
-                            {processedFile.error}
-                          </CardDescription>
-                        ) : processedFile.nfeData ? (
-                          <div className='flex items-center gap-2 flex-wrap text-xs text-muted-foreground mt-0.5'>
-                            <span>
-                              {processedFile.nfeData.tipo === 'NFe' ? 'NF-e' : 'Nota Fiscal'}{" "}
-                              - Número: {processedFile.nfeData.numero || 'N/A'} -{" "}
-                              {formatCurrency(processedFile.nfeData.impostos.valorTotal)}
-                            </span>
-                            {(processedFile.isPdf || processedFile.fileType === 'pdf' || processedFile.fileName.toLowerCase().endsWith('.pdf')) && (
-                              (() => {
-                                const key = processedFile.nfeData.chaveAcesso
-                                const audit = aiAuditMap[key || processedFile.fileName]
-                                if (audit && audit.pesoCorrigidoDoc !== undefined && audit.pesoCorrigidoDoc !== null) {
-                                  return (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-50 text-teal-800 dark:bg-teal-950/80 dark:text-teal-200 border border-teal-200 dark:border-teal-800">
-                                      <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
-                                      IA: {audit.pesoCorrigidoDoc} t ({audit.status === 'ERRO_LEITURA_SISTEMA' ? 'Corrigido' : 'Conferido'})
-                                    </span>
-                                  )
-                                }
-                                return (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60" title="A quantidade desta nota em PDF será conferida pela IA automaticamente ao exportar para o Excel">
-                                    <Bot className="h-3 w-3 text-indigo-500" />
-                                    PDF (Qtd conferida por IA no Excel)
-                                  </span>
-                                )
-                              })()
-                            )}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className='flex items-center gap-1.5 shrink-0 flex-wrap'>
-                      {processedFile.nfeData && (
-                        <>
-                          <Button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleDownloadPDF(processedFile)
-                            }}
-                            size='sm'
-                            variant='outline'
-                            className='gap-1 text-xs font-semibold h-8 px-2.5 cursor-pointer'
-                            title="Baixar DANFE em formato PDF"
-                          >
-                            <Download className='h-3.5 w-3.5 text-indigo-500' />
-                            PDF
-                          </Button>
-                          {processedFile.xmlContent && (
-                            <>
-                              <Button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  handleDownloadXML(processedFile)
-                                }}
-                                size='sm'
-                                variant='outline'
-                                className='gap-1 text-xs font-semibold h-8 px-2.5 cursor-pointer'
-                                title="Baixar arquivo XML original/gerado"
-                              >
-                                <FileCode className='h-3.5 w-3.5 text-emerald-600' />
-                                XML
-                              </Button>
-                              <Button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setSelectedXmlModal({
-                                    fileName: processedFile.fileName,
-                                    content: processedFile.xmlContent,
-                                  })
-                                }}
-                                size='sm'
-                                variant='ghost'
-                                className='gap-1 text-xs text-zinc-600 dark:text-zinc-400 hover:text-indigo-600 h-8 px-2 cursor-pointer'
-                                title="Visualizar código XML formatado"
-                              >
-                                <Eye className='h-3.5 w-3.5' />
-                                Ver
-                              </Button>
-                            </>
-                          )}
-                          <div className="p-1 text-zinc-400 hover:text-zinc-600">
-                            {expandedIndex === index ? (
-                              <ChevronUp className='h-5 w-5 text-muted-foreground' />
-                            ) : (
-                              <ChevronDown className='h-5 w-5 text-muted-foreground' />
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </CardHeader>
+            {visitedConferenceTabs.has('chave-destinatario') && (
+              <TabsContent value='chave-destinatario'>
+                <ChaveDestinatarioDashboard
+                  files={files}
+                  compositionName={activeCompositionName}
+                  railway={selectedRailway}
+                />
+              </TabsContent>
+            )}
 
-                {expandedIndex === index && processedFile.nfeData && (
-                  <CardContent className='space-y-6 border-t pt-6'>
-                    {/* Info Geral */}
-                    <div className='grid gap-4 rounded-lg bg-muted/50 p-4 sm:grid-cols-2 lg:grid-cols-4'>
-                      <div>
-                        <p className='text-xs font-medium uppercase text-muted-foreground'>
-                          Numero
-                        </p>
-                        <p className='text-lg font-semibold'>
-                          {processedFile.nfeData.numero || 'N/A'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className='text-xs font-medium uppercase text-muted-foreground'>
-                          Serie
-                        </p>
-                        <p className='text-lg font-semibold'>
-                          {processedFile.nfeData.serie || 'N/A'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className='text-xs font-medium uppercase text-muted-foreground'>
-                          Data Emissao
-                        </p>
-                        <p className='text-lg font-semibold'>
-                          {processedFile.nfeData.dataEmissao || 'N/A'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className='text-xs font-medium uppercase text-muted-foreground'>
-                          Valor Total
-                        </p>
-                        <p className='text-lg font-semibold text-primary'>
-                          {formatCurrency(processedFile.nfeData.impostos.valorTotal)}
-                        </p>
-                      </div>
-                    </div>
+            {visitedConferenceTabs.has('search') && (
+              <TabsContent value='search'>
+                <SearchPanel files={files} />
+              </TabsContent>
+            )}
 
-                    {/* Validação de CNPJ da Chave x Remetente/Destinatário */}
-                    {(() => {
-                      const vCNPJ = processedFile.nfeData.verificacaoCNPJ || verifyChaveCNPJ(
-                        processedFile.nfeData.chaveAcesso,
-                        processedFile.nfeData.emitente.cnpj,
-                        processedFile.nfeData.destinatario.cpfCnpj
-                      )
-                      return (
-                        <div className={`p-4 rounded-lg border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 ${
-                          vCNPJ.confrontoChaveXDest === 'DIVERGENTES'
-                            ? 'bg-rose-100/60 border-rose-300 dark:bg-rose-950/40 dark:border-rose-800'
-                            : vCNPJ.isValid
-                            ? 'bg-emerald-50/50 border-emerald-200 dark:bg-emerald-950/20 dark:border-emerald-900'
-                            : 'bg-rose-50/50 border-rose-200 dark:bg-rose-950/20 dark:border-rose-900'
-                        }`}>
-                          <div className="flex items-start gap-2.5">
-                            {vCNPJ.confrontoChaveXDest === 'DIVERGENTES' ? (
-                              <div className="rounded-full bg-rose-200 dark:bg-rose-900 p-1 text-rose-700 dark:text-rose-200 animate-pulse shrink-0 mt-0.5">
-                                <AlertTriangle className="h-5 w-5" />
-                              </div>
-                            ) : vCNPJ.isValid ? (
-                              <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
-                            ) : (
-                              <AlertCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
-                            )}
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                                  Conferência do CNPJ da Chave de Acesso
-                                </span>
-                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                                  vCNPJ.confrontoChaveXDest === 'DIVERGENTES'
-                                    ? 'bg-rose-600 text-white font-black'
-                                    : vCNPJ.isValid
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/80 dark:text-emerald-200'
-                                    : 'bg-rose-100 text-rose-800 dark:bg-rose-900/80 dark:text-rose-200'
-                                }`}>
-                                  {vCNPJ.statusLabel}
-                                </span>
-                              </div>
-                              <p className="text-xs text-foreground mt-1">
-                                {vCNPJ.details}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-                            {vCNPJ.confrontoChaveXDest === 'DIVERGENTES' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  speakText(
-                                    `Atenção! CNPJ da Chave é divergente do Destinatário no arquivo ${processedFile.fileName}. ${vCNPJ.details}`
-                                  )
-                                }
-                                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg bg-rose-600 text-white hover:bg-rose-700 transition-colors shadow-xs cursor-pointer"
-                              >
-                                <Volume2 className="h-3.5 w-3.5" />
-                                Ouvir Alerta
-                              </button>
-                            )}
-                            {vCNPJ.chaveCnpj && (
-                              <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
-                                <div className="bg-white dark:bg-zinc-900 px-2.5 py-1 rounded border text-zinc-700 dark:text-zinc-300 shadow-2xs">
-                                  Chave: <b>{vCNPJ.chaveCnpj}</b>
-                                </div>
-                                <div className={`px-2.5 py-1 rounded border shadow-2xs ${
-                                  vCNPJ.confrontoChaveXDest === 'DIVERGENTES'
-                                    ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 text-rose-800 dark:text-rose-200'
-                                    : 'bg-white dark:bg-zinc-900 border-zinc-200 text-zinc-700 dark:text-zinc-300'
-                                }`}>
-                                  Destinatário: <b>{processedFile.nfeData.destinatario?.cpfCnpj || 'Não Informado'}</b>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )
-                    })()}
-
-                    {/* Informações Logísticas */}
-                    {(processedFile.nfeData.terminalEntrega || processedFile.nfeData.transbordo || processedFile.nfeData.retirada || processedFile.nfeData.tipoProduto !== 'OUTRO') && (
-                      <div className='grid gap-4 rounded-lg border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900 dark:bg-blue-950/20 sm:grid-cols-2 lg:grid-cols-4'>
-                        <div className='flex items-start gap-2'>
-                          <Package className='mt-0.5 h-4 w-4 text-blue-600' />
-                          <div>
-                            <p className='text-xs font-medium uppercase text-muted-foreground'>
-                              Produto
-                            </p>
-                            <p className='font-semibold'>
-                              {processedFile.nfeData.tipoProduto === 'OUTRO' ? 'Outro' : processedFile.nfeData.tipoProduto}
-                            </p>
-                          </div>
-                        </div>
-                        {processedFile.nfeData.terminalEntrega && (
-                          <div className='flex items-start gap-2'>
-                            <MapPin className='mt-0.5 h-4 w-4 text-green-600' />
-                            <div>
-                              <p className='text-xs font-medium uppercase text-muted-foreground'>
-                                Terminal Entrega
-                              </p>
-                              <p className='font-semibold text-sm'>
-                                {processedFile.nfeData.terminalEntrega}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                        {processedFile.nfeData.transbordo && (
-                          <div className='flex items-start gap-2'>
-                            <Truck className='mt-0.5 h-4 w-4 text-orange-600' />
-                            <div>
-                              <p className='text-xs font-medium uppercase text-muted-foreground'>
-                                Transbordo
-                              </p>
-                              <p className='font-semibold text-sm'>
-                                {processedFile.nfeData.transbordo}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                        {processedFile.nfeData.retirada && (
-                          <div className='flex items-start gap-2'>
-                            <FileArchive className='mt-0.5 h-4 w-4 text-purple-600' />
-                            <div>
-                              <p className='text-xs font-medium uppercase text-muted-foreground'>
-                                Retirada
-                              </p>
-                              <p className='font-semibold text-sm'>
-                                {processedFile.nfeData.retirada}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Emitente e Destinatario */}
-                    <div className='grid gap-6 md:grid-cols-2'>
-                      <div className='rounded-lg border p-4'>
-                        <h3 className='mb-3 font-semibold text-foreground'>Emitente</h3>
-                        <div className='space-y-1 text-sm'>
-                          <p className='font-medium'>
-                            {processedFile.nfeData.emitente.nome || 'N/A'}
-                          </p>
-                          {processedFile.nfeData.emitente.nomeFantasia && (
-                            <p className='text-muted-foreground'>
-                              {processedFile.nfeData.emitente.nomeFantasia}
-                            </p>
-                          )}
-                          <p className='text-muted-foreground'>
-                            CNPJ: {processedFile.nfeData.emitente.cnpj || 'N/A'}
-                          </p>
-                          {processedFile.nfeData.emitente.endereco && (
-                            <p className='text-muted-foreground'>
-                              {processedFile.nfeData.emitente.endereco}
-                            </p>
-                          )}
-                          {(processedFile.nfeData.emitente.cidade ||
-                            processedFile.nfeData.emitente.uf) && (
-                            <p className='text-muted-foreground'>
-                              {processedFile.nfeData.emitente.cidade} -{" "}
-                              {processedFile.nfeData.emitente.uf}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className='rounded-lg border p-4'>
-                        <h3 className='mb-3 font-semibold text-foreground'>Destinatario</h3>
-                        <div className='space-y-1 text-sm'>
-                          <p className='font-medium'>
-                            {processedFile.nfeData.destinatario.nome || 'N/A'}
-                          </p>
-                          <p className='text-muted-foreground'>
-                            CPF/CNPJ: {processedFile.nfeData.destinatario.cpfCnpj || 'N/A'}
-                          </p>
-                          {processedFile.nfeData.destinatario.endereco && (
-                            <p className='text-muted-foreground'>
-                              {processedFile.nfeData.destinatario.endereco}
-                            </p>
-                          )}
-                          {(processedFile.nfeData.destinatario.cidade ||
-                            processedFile.nfeData.destinatario.uf) && (
-                            <p className='text-muted-foreground'>
-                              {processedFile.nfeData.destinatario.cidade} -{" "}
-                              {processedFile.nfeData.destinatario.uf}
-                            </p>
-                          )}
-                          {processedFile.nfeData.destinatario.email && (
-                            <p className='text-muted-foreground'>
-                              {processedFile.nfeData.destinatario.email}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Itens */}
-                    {processedFile.nfeData.itens.length > 0 && (
-                      <div>
-                        <h3 className='mb-3 font-semibold text-foreground'>
-                          Produtos / Servicos
-                        </h3>
-                        <div className='overflow-x-auto rounded-lg border'>
-                          <table className='w-full text-sm'>
-                            <thead className='bg-muted'>
-                              <tr>
-                                <th className='px-4 py-3 text-left font-medium'>Descricao</th>
-                                <th className='px-4 py-3 text-center font-medium'>Qtd</th>
-                                <th className='px-4 py-3 text-right font-medium'>V. Unit</th>
-                                <th className='px-4 py-3 text-right font-medium'>V. Total</th>
-                              </tr>
-                            </thead>
-                            <tbody className='divide-y'>
-                              {processedFile.nfeData.itens.map((item, itemIndex) => (
-                                <tr key={itemIndex} className='hover:bg-muted/50'>
-                                  <td className='px-4 py-3'>
-                                    <p className='font-medium'>{item.descricao}</p>
-                                    {item.ncm && (
-                                      <p className='text-xs text-muted-foreground'>
-                                        NCM: {item.ncm}
-                                      </p>
-                                    )}
-                                  </td>
-                                  <td className='px-4 py-3 text-center'>
-                                    {item.quantidade.toFixed(2)} {item.unidade}
-                                  </td>
-                                  <td className='px-4 py-3 text-right'>
-                                    {formatCurrency(item.valorUnitario)}
-                                  </td>
-                                  <td className='px-4 py-3 text-right font-medium'>
-                                    {formatCurrency(item.valorTotal)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Totais */}
-                    <div className='rounded-lg border p-4'>
-                      <h3 className='mb-3 font-semibold text-foreground'>Resumo dos Valores</h3>
-                      <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                        <div className='flex justify-between'>
-                          <span className='text-muted-foreground'>Produtos/Servicos:</span>
-                          <span className='font-medium'>
-                            {formatCurrency(processedFile.nfeData.impostos.valorProdutos)}
-                          </span>
-                        </div>
-                        <div className='flex justify-between'>
-                          <span className='text-muted-foreground'>Desconto:</span>
-                          <span className='font-medium'>
-                            {formatCurrency(processedFile.nfeData.impostos.desconto)}
-                          </span>
-                        </div>
-                        <div className='flex justify-between'>
-                          <span className='text-muted-foreground'>Frete:</span>
-                          <span className='font-medium'>
-                            {formatCurrency(processedFile.nfeData.impostos.valorFrete)}
-                          </span>
-                        </div>
-                        <div className='flex justify-between'>
-                          <span className='text-muted-foreground'>ICMS:</span>
-                          <span className='font-medium'>
-                            {formatCurrency(processedFile.nfeData.impostos.valorICMS)}
-                          </span>
-                        </div>
-                        <div className='flex justify-between'>
-                          <span className='text-muted-foreground'>IPI:</span>
-                          <span className='font-medium'>
-                            {formatCurrency(processedFile.nfeData.impostos.valorIPI)}
-                          </span>
-                        </div>
-                        <div className='flex justify-between'>
-                          <span className='text-muted-foreground'>Outras Desp.:</span>
-                          <span className='font-medium'>
-                            {formatCurrency(processedFile.nfeData.impostos.outrasDesp)}
-                          </span>
-                        </div>
-                      </div>
-                      <div className='mt-4 flex items-center justify-between border-t pt-4'>
-                        <span className='text-lg font-semibold'>Valor Total:</span>
-                        <span className='text-2xl font-bold text-primary'>
-                          {formatCurrency(processedFile.nfeData.impostos.valorTotal)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Chave de Acesso */}
-                    {processedFile.nfeData.chaveAcesso && (
-                      <div className='rounded-lg bg-muted/50 p-4'>
-                        <p className='text-xs font-medium uppercase text-muted-foreground'>
-                          Chave de Acesso
-                        </p>
-                        <p className='mt-1 break-all font-mono text-sm'>
-                          {processedFile.nfeData.chaveAcesso}
-                        </p>
-                      </div>
-                    )}
-                  </CardContent>
-                )}
-              </Card>
-            )
-          })}
-            </TabsContent>
-
-            <TabsContent value='reconciliation'>
-              <ExcelReconciliationTab
-                files={files}
-                speakText={speakText}
-                externalAuditMap={aiAuditMap}
-                onUpdateAuditMap={setAiAuditMap}
-                onSelectFile={(index) => {
-                  setActiveTab('list')
-                  setExpandedIndex(index)
-                  setTimeout(() => {
-                    const card = document.querySelector(`[data-file-index="${index}"]`)
-                    card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                  }, 100)
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent value='dashboard'>
-              <Dashboard files={files} />
-            </TabsContent>
-
-            <TabsContent value='chave-destinatario'>
-              <ChaveDestinatarioDashboard
-                files={files}
-                onSelectFile={(selectedFile) => {
-                  const idx = files.findIndex((f) => f === selectedFile || f.fileName === selectedFile?.fileName)
-                  if (idx >= 0) {
-                    setActiveTab('list')
-                    setExpandedIndex(idx)
-                    setTimeout(() => {
-                      const card = document.querySelector(`[data-file-index="${idx}"]`)
-                      card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                    }, 100)
-                  }
-                }}
-              />
-            </TabsContent>
-
-            <TabsContent value='search'>
-              <SearchPanel 
-                files={files} 
-                onSelectFile={(index) => {
-                  setActiveTab('list')
-                  setExpandedIndex(index)
-                  // Scroll to the selected card
-                  setTimeout(() => {
-                    const card = document.querySelector(`[data-file-index="${index}"]`)
-                    card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                  }, 100)
-                }}
-              />
-            </TabsContent>
-            
-            <TabsContent value='map'>
-              <MapPanel files={files} />
-            </TabsContent>
-
-            <TabsContent value='suggestions'>
-              <SuggestionsPanel />
-            </TabsContent>
+            {visitedConferenceTabs.has('map') && (
+              <TabsContent value='map'>
+                <MapPanel files={files} />
+              </TabsContent>
+            )}
 
               </div>
-            </div>
-          </Tabs>
-        ) : (
-          <div className="pt-2">
-            <SuggestionsPanel />
-          </div>
+              </div>
+              </Tabs>
+            </DialogContent>
+          </Dialog>
         )}
         </div>
 
-        {/* Módulo Conversor Resumo Rumo Preservado em Memória */}
-        <div className={converterMode === 'conversor-resumo-rumo' ? 'block' : 'hidden'}>
-          <RumoConverterTab />
-        </div>
-
-        {/* Módulo Conversor Resumo VLI Preservado em Memória */}
-        <div className={converterMode === 'conversor-resumo-vli' ? 'block' : 'hidden'}>
-          <VliConverterTab />
+        {/* Módulo Ferramentas de Conferência Preservado em Memória */}
+        <div className={converterMode === 'conference-tools' ? 'block' : 'hidden'}>
+          <ConferenceToolsTab />
         </div>
 
         {/* Módulo MDF-e x EXCEL (Vagões) Preservado */}
@@ -2851,7 +2813,7 @@ export function XMLConverter() {
             </Card>
           )}
           <MDFExcelComparator
-            onOpenDoc={() => setConverterMode('documentation')}
+            onOpenDoc={() => openModuleInNewTab('documentation')}
             onExcelSelected={setMrsGuidedExcelFile}
             onComparisonReady={setMrsGuidedMdfReady}
             guidedFileUpload={converterMode === 'mrs-guided' && mrsGuidedStep === 2}
@@ -2871,23 +2833,9 @@ export function XMLConverter() {
               externalAuditMap={aiAuditMap}
               onUpdateAuditMap={setAiAuditMap}
               sharedExcelFile={mrsGuidedExcelFile}
-              onSelectFile={(index) => {
-                setMrsGuidedStep(1)
-                setActiveTab('list')
-                setExpandedIndex(index)
-                setTimeout(() => {
-                  const card = document.querySelector(`[data-file-index="${index}"]`)
-                  card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                }, 100)
-              }}
             />
           </div>
         )}
-
-        {/* Módulo Guia & Regras Preservado */}
-        <div className={converterMode === 'documentation' ? 'block' : 'hidden'}>
-          <DocumentationPanel />
-        </div>
 
         {/* Módulo de Monitoramento em Tempo Real (Firebase Realtime Database) - Apenas para thiago_gja27@hotmail.com */}
         {isRealtimeAdmin && (
@@ -2960,12 +2908,6 @@ export function XMLConverter() {
         </Dialog>
       )}
 
-      {/* Modal Rápido de Caixa de Sugestões & Atendimento */}
-      <Dialog open={isSuggestionsModalOpen} onOpenChange={setIsSuggestionsModalOpen}>
-        <DialogContent className="max-w-4xl max-h-[90vh] flex flex-col p-6 overflow-y-auto">
-          <SuggestionsPanel onClose={() => setIsSuggestionsModalOpen(false)} />
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

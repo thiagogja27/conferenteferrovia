@@ -3,6 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      try {
+        const savedTheme = localStorage.getItem('conferenteferrovia-theme')
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+        const isDark = savedTheme ? savedTheme === 'dark' : prefersDark
+        document.documentElement.classList.toggle('dark', isDark)
+        document.documentElement.style.colorScheme = isDark ? 'dark' : 'light'
+      } catch {
+        document.documentElement.classList.toggle(
+          'dark',
+          window.matchMedia('(prefers-color-scheme: dark)').matches
+        )
+      }
+    </script>
     <title>VLIC - Conversor & Visualizador de NF-e</title>
     <meta name="description" content="Conversor e analisador de notas fiscais (XML/PDF), conversor de resumo de composições ferroviárias Rumo para Excel (.xlsx), conciliação MDF-e x Excel para vagões ferroviários e telemetria em tempo real com Firebase." />
     <meta property="og:title" content="VLIC - Conversor & Visualizador de NF-e" />

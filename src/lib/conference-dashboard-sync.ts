@@ -1,5 +1,7 @@
 import {
   parseNFE,
+  extractMercadoria,
+  extractNcmFromNote,
   verifyChaveCNPJ,
   type NFEData,
 } from '@/lib/nfe-parser'
@@ -7,10 +9,12 @@ import {
   sanitizeDestinatarioNome,
   formatCNPJ,
   extractCNPJFilial,
+  isDestinatarioSemCadastroLabel,
 } from '@/lib/destinatario-utils'
 import {
   extractVagoesFromDocument,
   extractFolderName,
+  compareFolderSequence,
   getVagaoNumeralKey,
   TRANSBORDO_VAGAO_COLORS,
   type ExtractedVagao,
@@ -22,8 +26,11 @@ import {
   formatDateBR,
   formatTimeBR,
 } from '@/lib/firebase-realtime'
-import { matchTransbordoFromText } from '@/lib/cadastros-logisticos-service'
-import { getExplicitGuarujaTerminalCode, isUltrafertil } from '@/lib/terminal-utils'
+import {
+  resolveDestinatarioCadastro,
+  resolveTransbordoForDigitacaoNote,
+} from '@/lib/cadastros-logisticos-service'
+import { getExplicitGuarujaTerminalCode, isUltrafertil, extractTerminalFromDeliveryRule } from '@/lib/terminal-utils'
 import { ref, push, onValue, off, query, limitToLast, remove, get } from 'firebase/database'
 
 export interface ConferenceNoteSummary {
@@ -37,8 +44,10 @@ export interface ConferenceNoteSummary {
   destNome: string
   destCNPJ: string
   produto: string
+  produtoNcm?: string
   terminal: string
   transbordo: string
+  transbordoCnpj?: string
   retirada?: string
   valorNum: number
   valorFormatted: string
@@ -50,6 +59,7 @@ export interface ConferenceNoteSummary {
   placa?: string
   motorista?: string
   infCpl?: string
+  folderName?: string
   confrontoChaveXDest?: 'IGUAIS' | 'DIVERGENTES' | 'NÃO INFORMADO'
   isDivergentCNPJ?: boolean
   hasMissingLogistics?: boolean
@@ -84,6 +94,14 @@ export interface VagaoTransbordoSummary {
   color: string
   isMissing?: boolean
   vagoesDetails: VagaoDetailItem[]
+}
+
+export interface VagaoSequenciaSummary {
+  ordem: number
+  pasta: string
+  vagao: string
+  transbordo: string
+  totalNotas: number
 }
 
 export interface ChartCategoryItem {
@@ -134,9 +152,50 @@ export interface ConferenceDashboardSnapshot {
   produtos: ChartCategoryItem[]
   transbordos: ChartCategoryItem[]
   vagoesPorTransbordo: VagaoTransbordoSummary[]
+  vagoesEmSequencia: VagaoSequenciaSummary[]
 
   // Lista de todas as notas fiscais resumidas da sessão para drilldown e busca
   notes: ConferenceNoteSummary[]
+}
+
+export function buildVagoesEmSequencia(notes: ConferenceNoteSummary[]): VagaoSequenciaSummary[] {
+  const wagons = new Map<string, VagaoSequenciaSummary>()
+
+  for (const note of notes) {
+    const processedInNote = new Set<string>()
+    for (const wagon of note.vagoes || []) {
+      const key = getVagaoNumeralKey(wagon.numero || wagon.identificador)
+      const folder = note.folderName || note.fileName || 'Pasta não identificada'
+      const sequenceKey = `${folder.toLocaleUpperCase()}::${key}`
+      if (!key || processedInNote.has(sequenceKey)) continue
+      processedInNote.add(sequenceKey)
+
+      const existing = wagons.get(sequenceKey)
+      if (existing) {
+        existing.totalNotas += 1
+        if (
+          (!existing.transbordo || existing.transbordo === 'Não Informado') &&
+          note.transbordo &&
+          note.transbordo !== 'Não Informado'
+        ) {
+          existing.transbordo = note.transbordo
+        }
+        continue
+      }
+
+      wagons.set(sequenceKey, {
+        ordem: 0,
+        pasta: folder,
+        vagao: wagon.identificador,
+        transbordo: note.transbordo || 'Não Informado',
+        totalNotas: 1,
+      })
+    }
+  }
+
+  return Array.from(wagons.values())
+    .sort((a, b) => compareFolderSequence(a.pasta, b.pasta))
+    .map((wagon, index) => ({ ...wagon, ordem: index + 1 }))
 }
 
 const STORAGE_KEY_LATEST = 'vlic_latest_conference_dashboard'
@@ -259,6 +318,11 @@ export function buildConferenceDashboardSnapshot(
     )
 
     // Se o destinatário não foi informado separadamente ou é a própria usina/remetente (ex: transferência/filial)
+    if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && rawDestCnpj) {
+      const cad = resolveDestinatarioCadastro(undefined, rawDestCnpj)
+      if (cad?.nome) destNome = cad.nome
+    }
+
     if ((!destNome || destNome === 'Não informado' || destNome === 'DESTINATÁRIO NÃO IDENTIFICADO') && emitNome) {
       destNome = emitNome.toUpperCase()
     }
@@ -267,99 +331,40 @@ export function buildConferenceDashboardSnapshot(
       rawDestCnpj = emitCNPJ
     }
     const destCNPJ = rawDestCnpj ? formatCNPJ(rawDestCnpj) : ''
+    const produtoClassificadoPorNcm = extractMercadoria(f)
 
-    let produto = 'Outros'
+    let produto = 'OUTRO'
     if (nfe?.tipoProduto && nfe.tipoProduto !== 'OUTRO') {
       produto = nfe.tipoProduto
-    } else if (parsed?.prodNome) {
-      produto = parsed.prodNome
+    } else if (produtoClassificadoPorNcm !== 'N/I') {
+      produto = produtoClassificadoPorNcm
     }
+    const produtoNcm = extractNcmFromNote(f)
 
-    let terminal = nfe?.terminalEntrega || parsed?.terminalEntrega || 'Não Informado'
-    let transbordo = nfe?.transbordo || parsed?.transbordo || 'Não Informado'
+    const explicitInfCpl = nfe?.informacoesComplementares || parsed?.infCpl || ''
+    const explicitTerminal = getExplicitGuarujaTerminalCode(explicitInfCpl)
+    let terminal = explicitTerminal || nfe?.terminalEntrega || parsed?.terminalEntrega || 'Não Informado'
+    const registeredTransbordo = resolveTransbordoForDigitacaoNote({
+      nfeData: nfe,
+      parsedData: parsed,
+      infCpl,
+      rawSnippet: f.rawSnippet,
+      xmlContent: rawXml,
+    })
+    const transbordo = registeredTransbordo?.nome || 'Não Informado'
     const retirada = parsed?.retirada || ''
-    const fullDocText = `${infCpl} ${rawXml} ${f.rawSnippet || ''}`
+    const fullDocText = explicitInfCpl
 
-    if (isUltrafertil(fullDocText) || isUltrafertil(terminal)) {
-      terminal = 'ULTRAFERTIL'
-    } else {
-      const explicitTerminalCode = getExplicitGuarujaTerminalCode(fullDocText)
-      if (explicitTerminalCode === 'TEAG') {
-        terminal = 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-      } else if (explicitTerminalCode === 'TEG') {
-        terminal = 'TEG - TERMINAL EXPORTADOR DO GUARUJA'
-      }
-    }
-
-    // Se o terminal capturado foi UBERABA / TIUB, corrigir para transbordo
-    if (/UBERABA|TIUB/i.test(terminal)) {
-      if (transbordo === 'Não Informado' || !transbordo) {
-        transbordo = 'UBERABA'
-      }
-      terminal = 'Não Informado'
-    } else if (/ATT\s*ARMAZENAGEM|FERNAND[OÓ]POLIS/i.test(terminal)) {
-      if (transbordo === 'Não Informado' || !transbordo) {
-        transbordo = 'FERNANDOPOLIS'
-      }
-      terminal = 'Não Informado'
-    }
-
-    // Transbordo NUNCA pode ser terminal portuário (TEAG, TEG, TES, CLI, ULTRAFERTIL, TGG, Santos, Guarujá)
-    if (/^TEAG\b|^TEG\b|^TES\b|^CLI\b|^TGG\b|^TIPLAM\b|^BTP\b|\bULTRAFERTIL\b|\bULTRAF[EÉ]RTIL\b|SANTOS|GUARUJ[AÁ]/i.test(transbordo)) {
-      if (terminal === 'Não Informado' || !terminal) {
-        terminal = transbordo
-      }
-      transbordo = 'Não Informado'
-    }
-
-    // Se o terminal foi rotulado como TEG mas a nota tem dados explícitos de TEAG
-    if (terminal.includes('TEG') && !terminal.includes('TEAG') && !isUltrafertil(fullDocText)) {
-      if (/04\.?721\.?589\/?0001-?78|BENTO\s*PEDRO|335\.?127\.?598\.?119|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR/i.test(`${infCpl} ${rawXml}`)) {
-        terminal = 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-      }
-    }
-
-    // Detecção prioritária de TEAG
     if (terminal === 'Não Informado' || !terminal) {
-      if (isUltrafertil(fullDocText)) {
-        terminal = 'ULTRAFERTIL'
-      } else if (
-        /\bTEAG\b|TERMINAL.*EXPORTA[CÇ][AÃ]O.*A[CÇ][UÚ]CAR|04\.?721\.?589\/?0001-?78|335\.?127\.?598\.?119|BENTO\s*PEDRO/i.test(`${infCpl} ${rawXml}`)
-      ) {
-        terminal = 'TEAG - TERMINAL DE ACUCAR DO GUARUJA'
-      } else if (/\bTES\b|TERMINAL.*EXPORTADOR.*SANTOS|TES\s*TERMINAL|18\.?845\.?076\/?0001-?83/i.test(`${infCpl} ${rawXml}`)) {
-        terminal = 'TES - TERMINAL EXPORTADOR DE SANTOS'
+      const deliveryRuleTerminal = extractTerminalFromDeliveryRule(fullDocText)
+      if (deliveryRuleTerminal) {
+        terminal = deliveryRuleTerminal
       }
-    }
-
-    // Validação prioritária de transbordos cadastrados (Pradópolis, Pederneiras, Fernandópolis, etc.)
-    const combinedTransbordoSync = `${infCpl} ${rawXml} ${f.rawSnippet || ""} ${nfe?.emitente?.nome || ""} ${nfe?.emitente?.cidade || ""} ${destNome || ""}`.toUpperCase()
-    if (transbordo === 'Não Informado' || !transbordo || /^TEAG\b|^TEG\b|^TES\b|^CLI\b|^TGG\b|^TIPLAM\b|^BTP\b|SANTOS|GUARUJ[AÁ]/i.test(transbordo)) {
-      const catalogTransMatch = matchTransbordoFromText(combinedTransbordoSync)
-      if (catalogTransMatch) transbordo = catalogTransMatch
-      else if (/PRADOPOLIS|PRADÓPOLIS|SAO MARTINHO|SÃO MARTINHO/i.test(combinedTransbordoSync)) transbordo = 'PRADOPOLIS'
-      else if (/PEDERNEIRAS/i.test(combinedTransbordoSync)) transbordo = 'PEDERNEIRAS'
-      else if (/FERNANDOPOLIS|FERNANDÓPOLIS|ATT\s*ARMAZENAGEM|72\.?451\.?917\/?0016-?08/i.test(combinedTransbordoSync)) transbordo = 'FERNANDOPOLIS'
-      else if (/ITURAMA/i.test(combinedTransbordoSync)) transbordo = 'ITURAMA'
-      else if (/UBERABA|TIUB/i.test(combinedTransbordoSync)) transbordo = 'UBERABA'
-      else if (/GUARA|GUARÁ/i.test(combinedTransbordoSync)) transbordo = 'GUARA'
-      else if (/ALTO\s*TAQUARI/i.test(combinedTransbordoSync)) transbordo = 'ALTO TAQUARI'
-      else if (/RONDONOPOLIS|RONDONÓPOLIS/i.test(combinedTransbordoSync)) transbordo = 'RONDONOPOLIS'
-      else if (/RIO\s*VERDE/i.test(combinedTransbordoSync)) transbordo = 'RIO VERDE'
-      else if (/ARAGUARI/i.test(combinedTransbordoSync)) transbordo = 'ARAGUARI'
-      else if (/UBERLANDIA|UBERLÂNDIA/i.test(combinedTransbordoSync)) transbordo = 'UBERLANDIA'
-      else if (/SAO\s*SIMAO|SÃO\s*SIMÃO/i.test(combinedTransbordoSync)) transbordo = 'SAO SIMAO'
-      else if (/CHAPADAO\s*DO\s*SUL|CHAPADÃO\s*DO\s*SUL/i.test(combinedTransbordoSync)) transbordo = 'CHAPADAO DO SUL'
-      else if (/INOCENCIA|INOCÊNCIA/i.test(combinedTransbordoSync)) transbordo = 'INOCENCIA'
-      else if (/ITIQUIRA/i.test(combinedTransbordoSync)) transbordo = 'ITIQUIRA'
-      else if (/ALTO\s*ARAGUAIA|ARAGUAIA/i.test(combinedTransbordoSync)) transbordo = 'ALTO ARAGUAIA'
-      else if (/SANTA\s*ADELIA|SANTA\s*ADÉLIA/i.test(combinedTransbordoSync)) transbordo = 'SANTA ADELIA'
     }
 
     if (logisticsOverridesInput && chave && logisticsOverridesInput[chave]) {
       const ov = logisticsOverridesInput[chave]
-      if (ov.terminal) terminal = ov.terminal
-      if (ov.transbordo) transbordo = ov.transbordo
+      // Terminal é 100% mecânico e não é sobrescrito pela IA
       if (ov.destinatario) destNome = ov.destinatario
     }
 
@@ -431,6 +436,7 @@ export function buildConferenceDashboardSnapshot(
       transbordo === 'Não Informado' ||
       destNome === 'Não informado' ||
       destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
+      isDestinatarioSemCadastroLabel(destNome) ||
       destNome.startsWith('DESTINATÁRIO (')
 
     if (terminal === 'Não Informado') missingTerminalCount++
@@ -438,6 +444,7 @@ export function buildConferenceDashboardSnapshot(
     if (
       destNome === 'Não informado' ||
       destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
+      isDestinatarioSemCadastroLabel(destNome) ||
       destNome.startsWith('DESTINATÁRIO (')
     ) {
       missingDestinatarioCount++
@@ -525,8 +532,10 @@ export function buildConferenceDashboardSnapshot(
       destNome,
       destCNPJ,
       produto,
+      produtoNcm,
       terminal,
       transbordo,
+      transbordoCnpj: registeredTransbordo?.cnpj || '',
       retirada,
       valorNum,
       valorFormatted:
@@ -545,6 +554,7 @@ export function buildConferenceDashboardSnapshot(
       allVagoesStr,
       placa,
       infCpl: infCpl.substring(0, 300),
+      folderName: folderName || f.fileName || 'Pasta não identificada',
       confrontoChaveXDest,
       isDivergentCNPJ,
       hasMissingLogistics,
@@ -569,6 +579,7 @@ export function buildConferenceDashboardSnapshot(
         destNome === 'Não Informado' ||
         destNome === 'Não informado' ||
         destNome === 'DESTINATÁRIO NÃO IDENTIFICADO' ||
+        isDestinatarioSemCadastroLabel(destNome) ||
         destNome.startsWith('DESTINATÁRIO (')
 
       let displayName = destNome
@@ -707,6 +718,7 @@ export function buildConferenceDashboardSnapshot(
     produtos: toChartData(produtoCount),
     transbordos: toChartData(transbordoCount),
     vagoesPorTransbordo,
+    vagoesEmSequencia: buildVagoesEmSequencia(notesList),
     notes: notesList,
   }
 }
@@ -720,30 +732,37 @@ export function sanitizeSnapshot(data: any): ConferenceDashboardSnapshot | null 
   if (data.id?.startsWith('demo_') || data.id?.includes('demo')) return null
 
   const notesList: ConferenceNoteSummary[] = Array.isArray(data.notes)
-    ? data.notes.map((n: any) => ({
-        chave: n?.chave || '',
-        numero: n?.numero || '',
-        serie: n?.serie || '',
-        dataEmissao: n?.dataEmissao || '',
-        emitNome: n?.emitNome || '',
-        emitCNPJ: n?.emitCNPJ || '',
-        destNome: n?.destNome || '',
-        destCNPJ: n?.destCNPJ || '',
-        produto: n?.produto || '',
-        terminal: n?.terminal || '',
-        transbordo: n?.transbordo || '',
-        vagoes: Array.isArray(n?.vagoes) ? n.vagoes : [],
-        primaryVagao: n?.primaryVagao || '',
-        allVagoesStr: n?.allVagoesStr || '',
-        pesoNum: Number(n?.pesoNum) || 0,
-        pesoFormatted: n?.pesoFormatted || '0 kg',
-        valorNum: Number(n?.valorNum) || 0,
-        valorFormatted: n?.valorFormatted || 'R$ 0,00',
-        confrontoChaveXDest: n?.confrontoChaveXDest || '',
-        isDivergentCNPJ: Boolean(n?.isDivergentCNPJ),
-        placa: n?.placa || '',
-        isDerivedFromFolder: Boolean(n?.isDerivedFromFolder),
-      }))
+    ? data.notes.map((n: any) => {
+        const transbordo = resolveTransbordoForDigitacaoNote({ transbordoCnpj: n?.transbordoCnpj })
+        return {
+          fileName: n?.fileName || 'Nota Fiscal',
+          chave: n?.chave || '',
+          numero: n?.numero || '',
+          serie: n?.serie || '',
+          dataEmissao: n?.dataEmissao || '',
+          emitNome: n?.emitNome || '',
+          emitCNPJ: n?.emitCNPJ || '',
+          destNome: n?.destNome || '',
+          destCNPJ: n?.destCNPJ || '',
+          produto: n?.produto || '',
+          terminal: n?.terminal || '',
+          transbordo: transbordo?.nome || 'Não Informado',
+          transbordoCnpj: transbordo?.cnpj || '',
+          infCpl: n?.infCpl || '',
+          vagoes: Array.isArray(n?.vagoes) ? n.vagoes : [],
+          folderName: n?.folderName || n?.fileName || 'Pasta não identificada',
+          primaryVagao: n?.primaryVagao || '',
+          allVagoesStr: n?.allVagoesStr || '',
+          pesoNum: Number(n?.pesoNum) || 0,
+          pesoFormatted: n?.pesoFormatted || '0 kg',
+          valorNum: Number(n?.valorNum) || 0,
+          valorFormatted: n?.valorFormatted || 'R$ 0,00',
+          confrontoChaveXDest: n?.confrontoChaveXDest || '',
+          isDivergentCNPJ: Boolean(n?.isDivergentCNPJ),
+          placa: n?.placa || '',
+          isDerivedFromFolder: Boolean(n?.isDerivedFromFolder),
+        }
+      })
     : []
 
   const vagoesPorTransbordo: VagaoTransbordoSummary[] = Array.isArray(data.vagoesPorTransbordo)
@@ -794,6 +813,7 @@ export function sanitizeSnapshot(data: any): ConferenceDashboardSnapshot | null 
     produtos: Array.isArray(data.produtos) ? data.produtos : [],
     transbordos: Array.isArray(data.transbordos) ? data.transbordos : [],
     vagoesPorTransbordo,
+    vagoesEmSequencia: buildVagoesEmSequencia(notesList),
     notes: notesList,
   }
 }
