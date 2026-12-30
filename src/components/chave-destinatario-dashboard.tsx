@@ -763,7 +763,7 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
       )}
 
       {/* Cards de Métricas Principais (KPIs Interativos) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {/* Card 1: Total de Notas */}
         <Card
           className={`cursor-pointer transition-all hover:border-indigo-400 dark:hover:border-indigo-700 ${
@@ -932,77 +932,6 @@ export function ChaveDestinatarioDashboard({ files, compositionName, railway = '
           </CardContent>
         </Card>
 
-        {/* Card 6: Desmembres (VLI / Rumo) */}
-        <Card
-          className={`cursor-pointer transition-all hover:border-sky-400 dark:hover:border-sky-700 bg-sky-50/30 dark:bg-sky-950/10 ${
-            onlyDesmembres ? 'ring-2 ring-sky-500 shadow-md' : 'shadow-xs'
-          }`}
-          onClick={() => setOnlyDesmembres((prev) => !prev)}
-          role="button"
-          tabIndex={0}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault()
-              setOnlyDesmembres((prev) => !prev)
-            }
-          }}
-          aria-label={`Filtrar notas de vagões com desmembre: ${stats.desmembres.total}`}
-          title={
-            stats.desmembres.detalhes.length > 0
-              ? `Pastas com destinatários diferentes:\n${stats.desmembres.detalhes
-                  .map(
-                    (d) =>
-                      `${d.pasta}${d.ferrovia !== 'OUTRA' ? ` (${d.ferrovia})` : ''} — ${d.notas} nota(s): ${d.destinatarios.join(' | ')}`
-                  )
-                  .join('\n')}`
-              : 'Pastas com destinatários diferentes — nenhuma encontrada'
-          }
-        >
-          <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-            <CardTitle className="text-xs font-semibold text-sky-700 dark:text-sky-400 flex items-center gap-1.5">
-              <span>Desmembres (VLI / Rumo)</span>
-            </CardTitle>
-            <div className="p-1 rounded-full bg-sky-100 dark:bg-sky-900/60 text-sky-600 dark:text-sky-400">
-              <Split className="h-4 w-4" aria-hidden="true" />
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-extrabold text-sky-600 dark:text-sky-400 flex items-baseline gap-2">
-              <span>{stats.desmembres.total}</span>
-              <span className="text-xs font-semibold text-sky-600/80">
-                {stats.desmembres.notas} nota(s)
-              </span>
-            </div>
-            <div className="mt-1.5 flex items-center gap-1.5 flex-wrap text-[11px] font-bold">
-              <span
-                className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300"
-                title={`Vagões VLI em desmembre: ${stats.desmembres.vli}`}
-              >
-                VLI {stats.desmembres.vli}
-              </span>
-              <span
-                className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300"
-                title={`Vagões Rumo em desmembre: ${stats.desmembres.rumo}`}
-              >
-                Rumo {stats.desmembres.rumo}
-              </span>
-              {stats.desmembres.outra > 0 && (
-                <span
-                  className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400"
-                  title="Desmembres sem ferrovia identificada"
-                >
-                  Outras {stats.desmembres.outra}
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-sky-700 dark:text-sky-400 mt-1 flex items-center justify-between gap-1">
-              <span className="truncate" title="Pastas (placas) com destinatários diferentes">
-                Por pasta/placa
-              </span>
-              <span className="font-bold underline shrink-0">{onlyDesmembres ? 'Ver todas' : 'Filtrar'}</span>
-            </p>
-          </CardContent>
-        </Card>
       </div>
 
       {/* Gráficos em Grid */}

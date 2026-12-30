@@ -4,6 +4,7 @@ import { compareFolderSequence } from "@/lib/vagao-utils"
 export interface TransbordoPlacaExportRow {
   placa: string
   nota: string
+  chave: string
   transbordoNome: string
   transbordoCnpj: string
   destCnpj: string
@@ -13,13 +14,14 @@ export interface TransbordoPlacaExportRow {
 const HEADERS = [
   "PLACA",
   "NOTA",
+  "CHAVE DA NOTA",
   "NOME TRANSBORDO",
   "CNPJ TRANSBORDO",
   "CNPJ DESTINATÁRIO",
   "NOME DESTINATÁRIO",
 ] as const
 
-const COLUMN_WIDTHS = [{ wch: 18 }, { wch: 12 }, { wch: 34 }, { wch: 22 }, { wch: 22 }, { wch: 44 }]
+const COLUMN_WIDTHS = [{ wch: 18 }, { wch: 12 }, { wch: 50 }, { wch: 34 }, { wch: 22 }, { wch: 22 }, { wch: 44 }]
 
 const SEM_PLACA = "SEM PLACA"
 
@@ -54,10 +56,11 @@ export async function exportNotasTransbordoPorPlaca(rows: TransbordoPlacaExportR
   const data = sortedRows.map((row) => ({
     [HEADERS[0]]: (row.placa || SEM_PLACA).trim() || SEM_PLACA,
     [HEADERS[1]]: row.nota,
-    [HEADERS[2]]: row.transbordoNome,
-    [HEADERS[3]]: row.transbordoCnpj,
-    [HEADERS[4]]: row.destCnpj,
-    [HEADERS[5]]: row.destNome,
+    [HEADERS[2]]: row.chave,
+    [HEADERS[3]]: row.transbordoNome,
+    [HEADERS[4]]: row.transbordoCnpj,
+    [HEADERS[5]]: row.destCnpj,
+    [HEADERS[6]]: row.destNome,
   }))
 
   // Todos os valores são gravados como texto para preservar zeros à esquerda (placa, nota, CNPJ)

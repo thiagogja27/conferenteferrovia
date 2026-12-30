@@ -1130,6 +1130,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
         rows.push({
           placa,
           nota: note.numero,
+          chave: hasValidKey ? accessKey : note.chave || "",
           transbordoNome: note.transbordo || "Não Informado",
           transbordoCnpj: note.transbordoCnpj || "-",
           destCnpj: destCnpj || "-",
