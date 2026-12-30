@@ -79,6 +79,10 @@ import {
   TRANSBORDO_VAGAO_COLORS,
   type ExtractedVagao,
 } from "@/lib/vagao-utils"
+import {
+  exportNotasTransbordoPorPlaca,
+  type TransbordoPlacaExportRow,
+} from "@/lib/transbordo-placa-export"
 
 export interface DashboardFileItem {
   fileName?: string
@@ -353,6 +357,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
   // Estado dos ajustes aplicados pela IA aos dados logísticos
   const [logisticsOverrides, setLogisticsOverrides] = useState<Record<string, NoteLogisticsOverride>>({})
   const [isAuditingLogistics, setIsAuditingLogistics] = useState(false)
+  const [isExportingTransbordo, setIsExportingTransbordo] = useState(false)
   const [aiAuditNotification, setAiAuditNotification] = useState<{
     type: "success" | "info" | "warning"
     message: string
@@ -1084,6 +1089,62 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
     XLSX.writeFile(workbook, "notas_por_terminal.xlsx")
   }
 
+  const handleExportTransbordoByPlaca = async () => {
+    if (isExportingTransbordo || stats.allFiles.length === 0) return
+
+    setIsExportingTransbordo(true)
+    try {
+      const rows: TransbordoPlacaExportRow[] = []
+      const seenNotesByPlate = new Set<string>()
+
+      stats.allFiles.forEach((file) => {
+        const note = getNoteDetails(file, logisticsOverrides)
+        const placa = (extractFolderName(file) || note.primaryVagao || note.placa || note.allVagoesStr || "").trim()
+
+        const accessKey = note.chave.replace(/\D/g, "")
+        const hasValidKey = /^\d{44}$/.test(accessKey)
+        const numero = note.numero.trim()
+        const issuerCnpj = note.emitCNPJ.replace(/\D/g, "")
+        const noteIdentity = hasValidKey
+          ? `key:${accessKey}`
+          : numero && numero !== "S/N" && issuerCnpj
+            ? `invoice:${issuerCnpj}:${note.serie}:${numero}`
+            : `file:${file.fileName || rows.length}`
+        const rowKey = `${(placa || "SEM PLACA").toUpperCase()}::${noteIdentity}`
+        if (seenNotesByPlate.has(rowKey)) return
+        seenNotesByPlate.add(rowKey)
+
+        let destNome = note.destNome
+        const destCnpj = note.destCNPJ || ""
+        const destMissing =
+          !destNome ||
+          destNome === "Não informado" ||
+          destNome === "DESTINATÁRIO NÃO IDENTIFICADO" ||
+          isDestinatarioSemCadastroLabel(destNome) ||
+          destNome.startsWith("DESTINATÁRIO (")
+        if (destMissing && destCnpj) {
+          const cadastro = resolveDestinatarioCadastro(undefined, destCnpj)
+          if (cadastro?.nome) destNome = cadastro.nome
+        }
+
+        rows.push({
+          placa,
+          nota: note.numero,
+          transbordoNome: note.transbordo || "Não Informado",
+          transbordoCnpj: note.transbordoCnpj || "-",
+          destCnpj: destCnpj || "-",
+          destNome: destNome && destNome !== "Não informado" ? destNome : "-",
+        })
+      })
+
+      await exportNotasTransbordoPorPlaca(rows)
+    } catch (err) {
+      console.error("Erro ao exportar notas por transbordo/placa:", err)
+    } finally {
+      setIsExportingTransbordo(false)
+    }
+  }
+
   if (files.filter((f) => f.nfeData !== null || (f.parsedData && f.parsedData !== null)).length === 0) {
     return null
   }
@@ -1572,7 +1633,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
         {/* Gráfico de Transbordos */}
         <Card className="hover:border-amber-300 dark:hover:border-amber-800 transition-colors">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base flex items-center justify-between">
+            <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-2">
                 Notas por Transbordo
                 {stats.missingTransbordoCount > 0 && (
@@ -1581,9 +1642,32 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
                   </span>
                 )}
               </span>
-              <span className="text-[11px] font-normal text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 px-2 py-0.5 rounded">
-                Clique na barra
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-normal text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 px-2 py-0.5 rounded whitespace-nowrap">
+                  Clique na barra
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportTransbordoByPlaca}
+                  disabled={stats.allFiles.length === 0 || isExportingTransbordo}
+                  className="h-8 gap-1.5 whitespace-nowrap border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950"
+                  aria-label="Exportar notas por transbordo em pastas por placa do vagão (ZIP)"
+                >
+                  {isExportingTransbordo ? (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5 animate-spin" />
+                      Exportando...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      Exportar pastas (ZIP)
+                    </>
+                  )}
+                </Button>
+              </div>
             </CardTitle>
           </CardHeader>
           <CardContent>
