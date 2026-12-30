@@ -7,6 +7,8 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  ExternalLink,
+  Info,
   Mail,
   Paperclip,
   Send,
@@ -49,6 +51,33 @@ const formatBytes = (bytes: number) => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function downloadAttachment(att: EmailAttachment) {
+  const binary = atob(att.contentBase64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  const blob = new Blob([bytes], { type: att.contentType || 'application/octet-stream' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = att.filename
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
+function buildMailtoUrl(to: string[], cc: string[], subject: string, body: string) {
+  const encodeAddresses = (list: string[]) =>
+    list.map((addr) => encodeURIComponent(addr).replace(/%40/g, '@')).join(',')
+  const query: string[] = []
+  if (cc.length > 0) query.push(`cc=${encodeAddresses(cc)}`)
+  if (subject) query.push(`subject=${encodeURIComponent(subject)}`)
+  if (body) query.push(`body=${encodeURIComponent(body.replace(/\r?\n/g, '\r\n'))}`)
+  const toPart = to.length > 0 ? encodeAddresses(to) : ''
+  return `mailto:${toPart}${query.length > 0 ? `?${query.join('&')}` : ''}`
+}
+
 export function ConfrontoEmailDialog({
   open,
   onOpenChange,
@@ -87,7 +116,7 @@ export function ConfrontoEmailDialog({
     setSelectedAttachmentNames(attachments.map((a) => a.filename))
     setSmtp(config)
     setPresetId('custom')
-    setShowSmtp(!(config.user && config.pass))
+    setShowSmtp(false)
     setShowPassword(false)
     setError(null)
     setResult(null)
@@ -116,24 +145,61 @@ export function ConfrontoEmailDialog({
     )
   }
 
+  const handleOpenOutlook = () => {
+    setError(null)
+    const chosenAttachments = attachments.filter((a) => selectedAttachmentNames.includes(a.filename))
+
+    try {
+      chosenAttachments.forEach(downloadAttachment)
+    } catch (err: any) {
+      console.error('[v0] Falha ao baixar anexos do confronto:', err)
+      setError(`Não foi possível baixar os arquivos do confronto: ${err?.message || 'erro desconhecido'}`)
+      return
+    }
+
+    const mailtoUrl = buildMailtoUrl(
+      splitEmailList(to),
+      splitEmailList(cc),
+      subject.trim(),
+      message
+    )
+    const link = document.createElement('a')
+    link.href = mailtoUrl
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+
+    if (chosenAttachments.length > 0) {
+      onNotify?.(
+        `Outlook aberto com o e-mail preenchido. ${chosenAttachments.length} arquivo(s) baixado(s) — anexe-os ao e-mail antes de enviar.`,
+        'success'
+      )
+    } else {
+      onNotify?.('Outlook aberto com o e-mail preenchido (nenhum anexo selecionado).', 'warning')
+    }
+    onOpenChange(false)
+  }
+
   const handleSubmit = async (event?: React.FormEvent) => {
     event?.preventDefault()
     setError(null)
     setResult(null)
 
-    const toList = splitEmailList(to)
-    const ccList = splitEmailList(cc)
-    if (toList.length === 0) {
-      setError('Informe ao menos um destinatário.')
-      return
-    }
     if (!subject.trim()) {
       setError('Informe o assunto do e-mail.')
       return
     }
+
     if (!smtpConfigured) {
-      setShowSmtp(true)
-      setError('Configure o servidor de envio (SMTP) e o e-mail remetente antes de enviar.')
+      handleOpenOutlook()
+      return
+    }
+
+    const toList = splitEmailList(to)
+    const ccList = splitEmailList(cc)
+    if (toList.length === 0) {
+      setError('Informe ao menos um destinatário.')
       return
     }
 
@@ -191,14 +257,31 @@ export function ConfrontoEmailDialog({
             Enviar Confronto por E-mail
           </DialogTitle>
           <DialogDescription>
-            O arquivo do confronto vai anexado ao e-mail. Escolha os destinatários e os anexos.
+            Escolha os destinatários e os anexos do confronto. Sem servidor SMTP configurado, o envio
+            abre o Outlook com o e-mail preenchido e baixa os arquivos para você anexar.
           </DialogDescription>
         </DialogHeader>
+
+        {!smtpConfigured && (
+          <div className="mt-2 flex items-start gap-2 rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50/70 dark:bg-indigo-950/30 px-3 py-2 text-xs text-indigo-800 dark:text-indigo-200">
+            <Info className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              Sem servidor SMTP configurado: ao clicar em <strong>Enviar</strong>, seu Outlook (app de
+              e-mail padrão) abre com assunto e mensagem preenchidos, e os arquivos do confronto são
+              baixados para você anexar ao e-mail.
+            </span>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4 mt-2">
           <div className="space-y-1.5">
             <Label htmlFor="confronto-email-to" className="text-xs font-semibold">
-              Para <span className="text-rose-500">*</span>
+              Para{' '}
+              {smtpConfigured ? (
+                <span className="text-rose-500">*</span>
+              ) : (
+                <span className="font-normal text-zinc-500">(opcional — você pode completar no Outlook)</span>
+              )}
             </Label>
             <Input
               id="confronto-email-to"
@@ -470,10 +553,29 @@ export function ConfrontoEmailDialog({
             >
               Cancelar
             </Button>
+            {smtpConfigured && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleOpenOutlook}
+                disabled={sending}
+                title="Abrir seu Outlook com o e-mail preenchido e baixar os arquivos para anexar"
+                className="cursor-pointer gap-1.5 border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Abrir no Outlook
+              </Button>
+            )}
             <Button
               type="submit"
               size="sm"
               disabled={sending || attachments.length === 0}
+              title={
+                smtpConfigured
+                  ? 'Enviar o e-mail pelo servidor SMTP configurado'
+                  : 'Abrir o Outlook com o e-mail preenchido e baixar os arquivos para anexar'
+              }
               className="bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer gap-1.5"
             >
               {sending ? (
@@ -481,10 +583,15 @@ export function ConfrontoEmailDialog({
                   <span className="h-3.5 w-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                   Enviando...
                 </>
-              ) : (
+              ) : smtpConfigured ? (
                 <>
                   <Send className="h-3.5 w-3.5" />
                   Enviar com anexo
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" />
+                  Enviar
                 </>
               )}
             </Button>

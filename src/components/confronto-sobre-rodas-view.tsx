@@ -286,20 +286,28 @@ export const ConfrontoSobreRodasView: React.FC<ConfrontoSobreRodasViewProps> = (
   const emailSubject = useMemo(() => {
     const label = sourceLabel || 'Resumo'
     const train = trainName || prefixo
-    return `Confronto ${label} x Estoque Sobre Rodas${train ? ` - ${train}` : ''}`
-  }, [sourceLabel, trainName, prefixo])
+    const arrival =
+      selectedArrivalDateTime && selectedArrivalDateTime !== 'ALL' ? selectedArrivalDateTime : ''
+    return `Confronto ${label} x Estoque Sobre Rodas${train ? ` - ${train}` : ''}${arrival ? ` - ${arrival}` : ''}`
+  }, [sourceLabel, trainName, prefixo, selectedArrivalDateTime])
 
   const emailBody = useMemo(() => {
+    const train = trainName || prefixo
+    const arrival =
+      selectedArrivalDateTime && selectedArrivalDateTime !== 'ALL'
+        ? selectedArrivalDateTime
+        : selectedArrivalDateTime === 'ALL'
+          ? 'Todas as chegadas da planilha'
+          : 'Não informada'
+
     const lines: string[] = [
       'Olá,',
       '',
       `Segue em anexo o confronto entre ${sourceLabel || 'o Resumo da Composição'} e o Estoque Sobre Rodas.`,
+      '',
+      `Composição: ${train || 'Não informada'}`,
+      `Data de chegada: ${arrival}`,
     ]
-    if (selectedArrivalDateTime && selectedArrivalDateTime !== 'ALL') {
-      lines.push(`Chegada considerada: ${selectedArrivalDateTime}`)
-    } else if (selectedArrivalDateTime === 'ALL') {
-      lines.push('Chegada considerada: todas as chegadas da planilha')
-    }
     if (confrontoData) {
       lines.push(
         `Total confrontado: ${confrontoData.summary.totalConfrontados} | Batidos: ${confrontoData.summary.total100PercentMatch} | Divergências: ${confrontoData.summary.totalDivergentes} | Não localizados: ${confrontoData.summary.totalNaoLocalizados}`
@@ -307,7 +315,7 @@ export const ConfrontoSobreRodasView: React.FC<ConfrontoSobreRodasViewProps> = (
     }
     lines.push('', 'Anexos: planilha do confronto (.xlsx) e relatório (.pdf).', '', 'Atenciosamente,')
     return lines.join('\n')
-  }, [sourceLabel, selectedArrivalDateTime, confrontoData])
+  }, [sourceLabel, trainName, prefixo, selectedArrivalDateTime, confrontoData])
 
   return (
     <div className="space-y-6">
