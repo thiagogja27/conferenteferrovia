@@ -875,9 +875,6 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
   // Filtragem dos Transbordos
   const filteredTransbordos = useMemo(() => {
     return transbordos.filter((t) => {
-      if (originFilter === 'CUSTOM' && t.isSistema) return false
-      if (originFilter === 'SISTEMA' && !t.isSistema) return false
-
       if (!searchFilter.trim()) return true
       const q = normalizeSearchText(searchFilter.trim())
       const digitsQuery = searchFilter.replace(/\D/g, '')
@@ -887,10 +884,9 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
       const inCidade = normalizeSearchText(t.cidade || '').includes(q)
       return inNome || inCnpj || inAliases || inCidade
     })
-  }, [transbordos, searchFilter, originFilter])
+  }, [transbordos, searchFilter])
 
   const customDestCount = destinatarios.filter((d) => !d.isSistema).length
-  const customTransCount = transbordos.filter((t) => !t.isSistema).length
 
   return (
     <div className="space-y-6">
@@ -976,13 +972,6 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
           >
             <Train className="h-4 w-4" />
             <span>Transbordos & Pátios ({transbordos.length})</span>
-            {customTransCount > 0 && (
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                activeSubTab === 'transbordos' ? 'bg-blue-500 text-white' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-              }`}>
-                +{customTransCount} novos
-              </span>
-            )}
           </button>
         </div>
 
@@ -998,15 +987,17 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
             />
           </div>
 
-          <select
-            value={originFilter}
-            onChange={(e) => setOriginFilter(e.target.value as any)}
-            className="text-xs h-8 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2 text-zinc-700 dark:text-zinc-300 focus:outline-hidden"
-          >
-            <option value="TODOS">Todos</option>
-            <option value="CUSTOM">Apenas Personalizados</option>
-            <option value="SISTEMA">Apenas Padrão</option>
-          </select>
+          {activeSubTab === 'destinatarios' && (
+            <select
+              value={originFilter}
+              onChange={(e) => setOriginFilter(e.target.value as any)}
+              className="text-xs h-8 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2 text-zinc-700 dark:text-zinc-300 focus:outline-hidden"
+            >
+              <option value="TODOS">Todos</option>
+              <option value="CUSTOM">Apenas Personalizados</option>
+              <option value="SISTEMA">Apenas Padrão</option>
+            </select>
+          )}
         </div>
       </div>
 
@@ -1268,16 +1259,10 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {filteredTransbordos.map((trans) => {
-                const isCustom = !trans.isSistema
-
                 return (
                   <div
                     key={trans.id}
-                    className={`p-3.5 rounded-xl border transition-all space-y-2.5 shadow-2xs ${
-                      isCustom
-                        ? 'border-emerald-300 dark:border-emerald-900 bg-emerald-50/15 dark:bg-emerald-950/10 hover:border-emerald-400'
-                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 hover:border-blue-300 dark:hover:border-blue-800'
-                    }`}
+                    className="p-3.5 rounded-xl border transition-all space-y-2.5 shadow-2xs border-emerald-300 dark:border-emerald-900 bg-emerald-50/15 dark:bg-emerald-950/10 hover:border-emerald-400"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="space-y-0.5">
@@ -1296,15 +1281,6 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                               {trans.operadora}
                             </span>
                           )}
-                          {isCustom ? (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                              Personalizado
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                              Padrão Sistema
-                            </span>
-                          )}
                         </div>
 
                         {(trans.cidade || trans.uf) && (
@@ -1315,27 +1291,24 @@ export function CadastrosLogisticosManager({ onNotify }: CadastrosLogisticosMana
                         )}
                       </div>
 
-                      {/* Botões de Ação para Itens Personalizados */}
-                      {isCustom && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => openEditTransModal(trans)}
-                            className="p-1 rounded text-zinc-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
-                            title="Editar Transbordo"
-                          >
-                            <Edit2 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTransbordo(trans.id, trans.nome)}
-                            className="p-1 rounded text-zinc-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
-                            title="Excluir Transbordo"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditTransModal(trans)}
+                          className="p-1 rounded text-zinc-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
+                          title="Editar Transbordo"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTransbordo(trans.id, trans.nome)}
+                          className="p-1 rounded text-zinc-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                          title="Excluir Transbordo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* CNPJ se houver */}

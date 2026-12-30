@@ -52,7 +52,6 @@ export interface CadastroTransbordo {
   operadora?: 'RUMO' | 'VLI' | 'OUTRA' | string
   aliases: string[]
   observacoes?: string
-  isSistema?: boolean
   ativo: boolean
   criadoEm: number
   criadoPor?: string
@@ -627,233 +626,6 @@ export const SISTEMA_DESTINATARIOS_PADRAO: CadastroDestinatario[] = [
 ]
 
 // -------------------------------------------------------------
-// CATÁLOGO PADRÃO DO SISTEMA (TRANSBORDOS CONHECIDOS)
-// -------------------------------------------------------------
-export const SISTEMA_TRANSBORDOS_PADRAO: CadastroTransbordo[] = [
-  {
-    id: 'sys-trans-fernandopolis',
-    nome: 'FERNANDOPOLIS',
-    cnpj: '72.451.917/0016-08',
-    cidade: 'Fernandópolis',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['FERNANDOPOLIS', 'FERNANDÓPOLIS', 'ATT ARMAZENAGEM', '72451917001608', 'FERNANDOPOLIS-SP'],
-    observacoes: 'Pátio/Armazém ATT Armazenagem com transbordo rodoferroviário Malha Paulista Rumo.',
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-pradopolis',
-    nome: 'PRADOPOLIS',
-    cnpj: '51.466.860/0001-56',
-    cidade: 'Pradópolis',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['PRADOPOLIS', 'PRADÓPOLIS', 'USINA SAO MARTINHO', 'SÃO MARTINHO', 'SAO MARTINHO', 'PRADOPOLIS-SP'],
-    observacoes: 'Terminal rodoferroviário da Usina São Martinho / Rumo.',
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-pederneiras',
-    nome: 'PEDERNEIRAS (RUMO)',
-    cidade: 'Pederneiras',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['PEDERNEIRAS', 'PEDERNEIRAS (RUMO)', 'TERMINAL PEDERNEIRAS'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-uberaba',
-    nome: 'UBERABA',
-    cidade: 'Uberaba',
-    uf: 'MG',
-    operadora: 'VLI',
-    aliases: ['UBERABA', 'TIUB', 'TERMINAL INTERMODAL DE UBERABA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-altotaquari',
-    nome: 'ALTO TAQUARI',
-    cidade: 'Alto Taquari',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['ALTO TAQUARI', 'NOVA AGRI', 'NOVA-AGRI', 'NOVAAGRI', 'NOVA AGRI - ALTO TAQUARI'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-rondonopolis',
-    nome: 'RONDONOPOLIS (RUMO)',
-    cidade: 'Rondonópolis',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['RONDONOPOLIS', 'RONDONÓPOLIS', 'RONDONOPOLIS (RUMO)', 'MALHA NORTE', 'COMPLEXO RONDONOPOLIS'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-rioverde',
-    nome: 'RIO VERDE',
-    cidade: 'Rio Verde',
-    uf: 'GO',
-    operadora: 'RUMO',
-    aliases: ['RIO VERDE', 'TERMINAL RIO VERDE', 'FNS RIO VERDE'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-araguari',
-    nome: 'ARAGUARI (VLI)',
-    cidade: 'Araguari',
-    uf: 'MG',
-    operadora: 'VLI',
-    aliases: ['ARAGUARI', 'ARAGUARI (VLI)', 'TERMINAL INTEGRADO ARAGUARI', 'TIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-iturama',
-    nome: 'ITURAMA',
-    cidade: 'Iturama',
-    uf: 'MG',
-    operadora: 'RUMO',
-    aliases: ['ITURAMA', 'TRANSBORDO ITURAMA', 'CORURIPE ITURAMA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-guara',
-    nome: 'GUARA',
-    cidade: 'Guará',
-    uf: 'SP',
-    operadora: 'VLI',
-    aliases: ['GUARA', 'GUARÁ', 'PATIO GUARA', 'PÁTIO GUARÁ'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-uberlandia',
-    nome: 'UBERLANDIA',
-    cidade: 'Uberlândia',
-    uf: 'MG',
-    operadora: 'VLI',
-    aliases: ['UBERLANDIA', 'UBERLÂNDIA', 'TRANSBORDO UBERLANDIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-saosimao',
-    nome: 'SAO SIMAO',
-    cidade: 'São Simão',
-    uf: 'GO',
-    operadora: 'RUMO',
-    aliases: ['SAO SIMAO', 'SÃO SIMÃO', 'FNS SAO SIMAO'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-chapadao',
-    nome: 'CHAPADAO DO SUL',
-    cidade: 'Chapadão do Sul',
-    uf: 'MS',
-    operadora: 'RUMO',
-    aliases: ['CHAPADAO DO SUL', 'CHAPADÃO DO SUL'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-inocencia',
-    nome: 'INOCENCIA',
-    cidade: 'Inocência',
-    uf: 'MS',
-    operadora: 'RUMO',
-    aliases: ['INOCENCIA', 'INOCÊNCIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-itiquira',
-    nome: 'ITIQUIRA',
-    cidade: 'Itiquira',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['ITIQUIRA', 'TERMINAL ITIQUIRA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-altoaraguaia',
-    nome: 'ALTO ARAGUAIA',
-    cidade: 'Alto Araguaia',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['ALTO ARAGUAIA', 'ARAGUAIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-santaadelia',
-    nome: 'SANTA ADELIA',
-    cidade: 'Santa Adélia',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['SANTA ADELIA', 'SANTA ADÉLIA'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-domaquino',
-    nome: 'DOM AQUINO',
-    cidade: 'Dom Aquino',
-    uf: 'MT',
-    operadora: 'RUMO',
-    aliases: ['DOM AQUINO'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-riopreto',
-    nome: 'RIO PRETO',
-    cidade: 'São José do Rio Preto',
-    uf: 'SP',
-    operadora: 'RUMO',
-    aliases: ['RIO PRETO', 'SAO JOSE DO RIO PRETO', 'SÃO JOSÉ DO RIO PRETO'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-  {
-    id: 'sys-trans-armazensgerais',
-    nome: 'COMPANHIA AUXILIAR DE ARMAZENS GERAIS',
-    aliases: ['COMPANHIA AUXILIAR', 'CIA AUXILIAR', 'AUXILIAR ARMAZENS'],
-    isSistema: true,
-    ativo: true,
-    criadoEm: 1700000000000,
-  },
-]
-
-// -------------------------------------------------------------
 // FUNÇÕES AUXILIARES DE NORMALIZAÇÃO
 // -------------------------------------------------------------
 function cleanDigits(val?: string): string {
@@ -1119,8 +891,7 @@ export async function deleteCustomDestinatario(id: string): Promise<boolean> {
 // API PÚBLICA DE TRANSBORDOS
 // -------------------------------------------------------------
 export function getAllTransbordos(): CadastroTransbordo[] {
-  const custom = loadLocalCustomTransbordos()
-  return [...custom, ...SISTEMA_TRANSBORDOS_PADRAO]
+  return loadLocalCustomTransbordos()
 }
 
 export function getCustomTransbordos(): CadastroTransbordo[] {
@@ -1158,7 +929,7 @@ export async function refreshCustomTransbordosFromFirebase(): Promise<{ remoteCo
 }
 
 export async function saveCustomTransbordo(
-  item: Omit<CadastroTransbordo, 'id' | 'isSistema' | 'criadoEm'> & { id?: string }
+  item: Omit<CadastroTransbordo, 'id' | 'criadoEm'> & { id?: string }
 ): Promise<CadastroTransbordo> {
   const current = loadLocalCustomTransbordos()
   const now = Date.now()
@@ -1172,7 +943,6 @@ export async function saveCustomTransbordo(
     nome: item.nome.trim().toUpperCase(),
     cnpj: item.cnpj ? item.cnpj.trim() : undefined,
     aliases: (item.aliases || []).map((a) => a.trim()).filter(Boolean),
-    isSistema: false,
     ativo: item.ativo !== false,
     criadoEm: now,
     criadoPor: item.criadoPor || operator,

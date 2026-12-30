@@ -122,52 +122,8 @@ export function auditarLogisticaHeuristicaLocal(item: LogisticsAuditInputItem): 
     }
   }
 
-  // 2. Auditoria e Identificação de Transbordo
-  if (isNaoInformado(item.transbordo)) {
-    if (/ITURAMA/i.test(fullText)) {
-      transbordoCorrigido = "ITURAMA";
-      camposAjustados.push("transbordo");
-    } else if (/PRAD[OÓ]POLIS|PRADOPOLIS/i.test(fullText)) {
-      transbordoCorrigido = "PRADOPOLIS";
-      camposAjustados.push("transbordo");
-    } else if (/ALTO TAQUARI|NOVA AGRI/i.test(fullText)) {
-      transbordoCorrigido = "ALTO TAQUARI";
-      camposAjustados.push("transbordo");
-    } else if (/RONDON[OÓ]POLIS/i.test(fullText)) {
-      transbordoCorrigido = "RONDONOPOLIS (RUMO)";
-      camposAjustados.push("transbordo");
-    } else if (/RIO VERDE/i.test(fullText)) {
-      transbordoCorrigido = "RIO VERDE";
-      camposAjustados.push("transbordo");
-    } else if (/ARAGUARI/i.test(fullText)) {
-      transbordoCorrigido = "ARAGUARI (VLI)";
-      camposAjustados.push("transbordo");
-    } else if (/UBERABA|TIUB/i.test(fullText)) {
-      transbordoCorrigido = "UBERABA";
-      camposAjustados.push("transbordo");
-    } else if (/PEDERNEIRAS/i.test(fullText)) {
-      transbordoCorrigido = "PEDERNEIRAS (RUMO)";
-      camposAjustados.push("transbordo");
-    } else if (/GUARA|GUARÁ/i.test(fullText)) {
-      transbordoCorrigido = "GUARA";
-      camposAjustados.push("transbordo");
-    } else if (/UBERL[AÂ]NDIA/i.test(fullText)) {
-      transbordoCorrigido = "UBERLANDIA";
-      camposAjustados.push("transbordo");
-    } else if (/S[AÃ]O SIM[AÃ]O/i.test(fullText)) {
-      transbordoCorrigido = "SAO SIMAO";
-      camposAjustados.push("transbordo");
-    } else if (/CHAPAD[AÃ]O DO SUL/i.test(fullText)) {
-      transbordoCorrigido = "CHAPADAO DO SUL";
-      camposAjustados.push("transbordo");
-    } else if (/INOC[EÊ]NCIA/i.test(fullText)) {
-      transbordoCorrigido = "INOCENCIA";
-      camposAjustados.push("transbordo");
-    } else if (/ITIQUIRA/i.test(fullText)) {
-      transbordoCorrigido = "ITIQUIRA";
-      camposAjustados.push("transbordo");
-    }
-  }
+  // 2. Transbordo é resolvido exclusivamente pelos cadastros do banco de dados
+  // (resolveTransbordoForDigitacaoNote); não há catálogo fixo no código.
 
   // 3. Auditoria e Identificação de Destinatário
   if (isNaoInformado(item.destNome)) {
@@ -381,16 +337,8 @@ REGRAS E PADRÕES DE MAPEAMENTO LOGÍSTICO:
    - "TERMINAL VLI" (se mencionar VLI)
 
 2) TRANSBORDOS E PÁTIOS RODOFERROVIÁRIOS:
-   - "ITURAMA" (se mencionar Iturama, Pátio Iturama)
-   - "PRADOPOLIS" (se mencionar Pradópolis, Pradopolis, ZXE, Usina São Martinho Pradópolis)
-   - "ALTO TAQUARI" ou "NOVA AGRI - ALTO TAQUARI" (se mencionar Alto Taquari, Nova Agri)
-   - "RONDONOPOLIS (RUMO)" (se mencionar Rondonópolis, Rondonopolis, Malha Norte)
-   - "RIO VERDE" (se mencionar Rio Verde)
-   - "ARAGUARI (VLI)" (se mencionar Araguari)
-   - "UBERABA" (se mencionar Uberaba, TIUB)
-   - "PEDERNEIRAS (RUMO)" (se mencionar Pederneiras)
-   - "GUARA" (se mencionar Guará, Guara)
-   - "UBERLANDIA", "SAO SIMAO", "CHAPADAO DO SUL", "INOCENCIA", "ITIQUIRA", "RIO PRETO"
+   - Os transbordos são resolvidos exclusivamente pelos cadastros registrados no banco de dados.
+     Não normalize nem invente nomes de transbordo: deixe "transbordoCorrigido" vazio.
 
 3) DESTINATÁRIO (Identificar quando não preenchido ou genérico):
    - Razões sociais comuns: "S/A USINA CORURIPE ACUCAR E ALCOOL", "CARGILL AGRICOLA SA", "COPERSUCAR S.A.", "RAIZEN ENERGIA S.A.", "USINA SAO MARTINHO S/A", "ADECOAGRO VALE DO IVINHEMA S.A.", "USINA ALTA MOGIANA S/A - ACUCAR E ALCOOL", "USINA SANTA TEREZINHA LTDA", "USINA BATATAIS S/A ACUCAR E ALCOOL", "TEREOS ACUCAR E ENERGIA BRASIL S.A.", "BP BUNGE BIOENERGIA S.A.", "COFCO INTERNATIONAL BRASIL S.A.", "LOUIS DREYFUS COMPANY BRASIL S.A.", "AMAGGI EXPORTACAO E IMPORTACAO LTDA", "ADM DO BRASIL LTDA", etc.
