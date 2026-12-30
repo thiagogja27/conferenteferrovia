@@ -1653,7 +1653,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
                   onClick={handleExportTransbordoByPlaca}
                   disabled={stats.allFiles.length === 0 || isExportingTransbordo}
                   className="h-8 gap-1.5 whitespace-nowrap border-amber-300 text-amber-700 hover:bg-amber-50 dark:border-amber-800 dark:text-amber-300 dark:hover:bg-amber-950"
-                  aria-label="Exportar notas por transbordo em pastas por placa do vagão (ZIP)"
+                  aria-label="Exportar planilha Excel com notas por transbordo e placa (pasta) do vagão"
                 >
                   {isExportingTransbordo ? (
                     <>
@@ -1663,7 +1663,7 @@ export function Dashboard({ files, compositionName }: DashboardProps) {
                   ) : (
                     <>
                       <Download className="h-3.5 w-3.5" />
-                      Exportar pastas (ZIP)
+                      Exportar Excel
                     </>
                   )}
                 </Button>
