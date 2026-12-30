@@ -79,6 +79,18 @@ export const DEFAULT_EMAIL_CONFIG: EmailConfig = {
   fromEmail: '',
 }
 
+export const DEFAULT_CONFRONTO_EMAIL_TO = [
+  'te-gporto-recepcao-balanca-cargillonly@tegporto.com.br',
+  'te-gporto-estoque-ALL@tegporto.com.br',
+  'gerson.fernandes@tegporto.com.br',
+  'leandro.junior@tegporto.com.br',
+].join(', ')
+
+export const DEFAULT_CONFRONTO_EMAIL_CC = [
+  'wesley.oliveira@tegporto.com.br',
+  'clodoaldo.santos@tegporto.com.br',
+].join(', ')
+
 const STORAGE_KEY = 'vlic_email_smtp_config'
 const RTDB_PATH = 'vlic_telemetry/email_config'
 

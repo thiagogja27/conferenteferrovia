@@ -26,6 +26,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
+  DEFAULT_CONFRONTO_EMAIL_CC,
+  DEFAULT_CONFRONTO_EMAIL_TO,
   SMTP_PRESETS,
   getEmailConfig,
   saveEmailConfig,
@@ -86,8 +88,8 @@ export function ConfrontoEmailDialog({
   attachments,
   onNotify,
 }: ConfrontoEmailDialogProps) {
-  const [to, setTo] = useState('')
-  const [cc, setCc] = useState('')
+  const [to, setTo] = useState(DEFAULT_CONFRONTO_EMAIL_TO)
+  const [cc, setCc] = useState(DEFAULT_CONFRONTO_EMAIL_CC)
   const [subject, setSubject] = useState(defaultSubject)
   const [message, setMessage] = useState(defaultText)
   const [selectedAttachmentNames, setSelectedAttachmentNames] = useState<string[]>([])
@@ -109,8 +111,8 @@ export function ConfrontoEmailDialog({
   useEffect(() => {
     if (!open) return
     const config = getEmailConfig()
-    setTo('')
-    setCc('')
+    setTo(DEFAULT_CONFRONTO_EMAIL_TO)
+    setCc(DEFAULT_CONFRONTO_EMAIL_CC)
     setSubject(defaultSubject)
     setMessage(defaultText)
     setSelectedAttachmentNames(attachments.map((a) => a.filename))
