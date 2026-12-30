@@ -9,6 +9,7 @@ import { auditarHeuristicaLocal } from "./src/lib/weight-ai-auditor";
 import { auditarLogisticaHeuristicaLocal } from "./src/lib/logistics-ai-auditor";
 import { extractTerminalFromDeliveryRule } from "./src/lib/terminal-utils";
 import { processRumoExtractedText, generateRumoWorkbook, buildRumoExcelBase64 } from "./src/lib/rumo-pdf-parser";
+import { validateSendEmailInput, sendEmailViaSmtp } from "./src/lib/email-server";
 
 dotenv.config();
 
@@ -346,6 +347,30 @@ app.post("/api/send-whatsapp", async (req, res) => {
     console.error("Erro no endpoint /api/send-whatsapp:", err);
     return res.status(500).json({
       error: err.message || "Erro inesperado ao disparar notificação."
+    });
+  }
+});
+
+// Endpoint para envio de e-mail com anexos (arquivos do confronto) via SMTP configurado pelo usuário
+app.post("/api/send-email", async (req, res) => {
+  try {
+    const { smtp, email } = req.body || {};
+    const validationError = validateSendEmailInput(smtp, email);
+    if (validationError) {
+      return res.status(400).json({ success: false, error: validationError });
+    }
+
+    const result = await sendEmailViaSmtp(smtp, email);
+    return res.status(200).json({
+      success: true,
+      message: "E-mail enviado com sucesso.",
+      ...result,
+    });
+  } catch (err: any) {
+    console.error("Erro no endpoint /api/send-email:", err?.code || "", err?.message || err);
+    return res.status(500).json({
+      success: false,
+      error: err?.userFacingMessage || err?.message || "Erro inesperado ao enviar o e-mail.",
     });
   }
 });

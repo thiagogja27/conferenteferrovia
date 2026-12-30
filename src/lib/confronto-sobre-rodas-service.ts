@@ -689,13 +689,16 @@ export function executeConfronto(
   return { items, summary }
 }
 
-/**
- * Exporta o resultado do confronto exatamente com as 3 seções do modelo da planilha enviada pelo usuário
- */
-export function exportConfrontoExcel(
+export interface ConfrontoFileOutput {
+  fileName: string
+  base64: string
+  contentType: string
+}
+
+function buildConfrontoExcelWorkbook(
   items: ConfrontoResultItem[],
   trainOrFileName: string = 'confronto_sobre_rodas'
-): void {
+): { wb: XLSX.WorkBook; outputName: string } {
   const wb = XLSX.utils.book_new()
 
   // Montar array de arrays (AOA) com duas linhas de cabeçalho
@@ -813,14 +816,37 @@ export function exportConfrontoExcel(
     ? `${cleanBaseName}.xlsx`
     : `confronto_sobre_rodas_${cleanBaseName}.xlsx`
 
+  return { wb, outputName }
+}
+
+/**
+ * Exporta o resultado do confronto exatamente com as 3 seções do modelo da planilha enviada pelo usuário
+ */
+export function exportConfrontoExcel(
+  items: ConfrontoResultItem[],
+  trainOrFileName: string = 'confronto_sobre_rodas'
+): void {
+  const { wb, outputName } = buildConfrontoExcelWorkbook(items, trainOrFileName)
   XLSX.writeFile(wb, outputName)
 }
 
-export function exportConfrontoPdf(
+export function buildConfrontoExcelBase64(
   items: ConfrontoResultItem[],
-  trainOrFileName: string = 'confronto_sobre_rodas',
+  trainOrFileName: string = 'confronto_sobre_rodas'
+): ConfrontoFileOutput {
+  const { wb, outputName } = buildConfrontoExcelWorkbook(items, trainOrFileName)
+  const base64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' }) as string
+  return {
+    fileName: outputName,
+    base64,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  }
+}
+
+function buildConfrontoPdfDoc(
+  items: ConfrontoResultItem[],
   reportTitle: string = 'Confronto Resumo Rumo x Estoque Sobre Rodas'
-): void {
+): jsPDF {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
   const pageWidth = doc.internal.pageSize.getWidth()
   const pageHeight = doc.internal.pageSize.getHeight()
@@ -836,8 +862,6 @@ export function exportConfrontoPdf(
   const weights = [12, 12, 19, 12, 15, 12, 12, 12, 12, 16, 17, 15, 15, 10, 10, 10]
   const scale = (pageWidth - margin * 2) / weights.reduce((sum, weight) => sum + weight, 0)
   const widths = weights.map((weight) => weight * scale)
-  const cleanBaseName = trainOrFileName.replace(/\.pdf$/i, '').replace(/\.xlsx$/i, '').replace(/[^a-zA-Z0-9_-]/g, '_')
-  const outputName = cleanBaseName.startsWith('confronto_') ? `${cleanBaseName}.pdf` : `confronto_sobre_rodas_${cleanBaseName}.pdf`
 
   const drawTableHeaders = (y: number) => {
     let x = margin
@@ -948,5 +972,29 @@ export function exportConfrontoPdf(
     doc.text(`Pagina ${page} de ${pageCount}`, pageWidth - margin, pageHeight - 4, { align: 'right' })
   }
 
+  return doc
+}
+
+export function exportConfrontoPdf(
+  items: ConfrontoResultItem[],
+  trainOrFileName: string = 'confronto_sobre_rodas',
+  reportTitle: string = 'Confronto Resumo Rumo x Estoque Sobre Rodas'
+): void {
+  const doc = buildConfrontoPdfDoc(items, reportTitle)
+  const cleanBaseName = trainOrFileName.replace(/\.pdf$/i, '').replace(/\.xlsx$/i, '').replace(/[^a-zA-Z0-9_-]/g, '_')
+  const outputName = cleanBaseName.startsWith('confronto_') ? `${cleanBaseName}.pdf` : `confronto_sobre_rodas_${cleanBaseName}.pdf`
   doc.save(outputName)
+}
+
+export function buildConfrontoPdfBase64(
+  items: ConfrontoResultItem[],
+  trainOrFileName: string = 'confronto_sobre_rodas',
+  reportTitle: string = 'Confronto Resumo Rumo x Estoque Sobre Rodas'
+): ConfrontoFileOutput {
+  const doc = buildConfrontoPdfDoc(items, reportTitle)
+  const cleanBaseName = trainOrFileName.replace(/\.pdf$/i, '').replace(/\.xlsx$/i, '').replace(/[^a-zA-Z0-9_-]/g, '_')
+  const outputName = cleanBaseName.startsWith('confronto_') ? `${cleanBaseName}.pdf` : `confronto_sobre_rodas_${cleanBaseName}.pdf`
+  const dataUri = doc.output('datauristring')
+  const base64 = dataUri.substring(dataUri.indexOf(',') + 1)
+  return { fileName: outputName, base64, contentType: 'application/pdf' }
 }

@@ -15,9 +15,12 @@ import {
   Layers,
   Edit2,
   ListFilter,
+  Mail,
 } from 'lucide-react'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { ConfrontoEmailDialog } from '@/components/confronto-email-dialog'
+import type { EmailAttachment } from '@/lib/email-service'
 import {
   ResumoItem,
   SobreRodasRow,
@@ -29,6 +32,8 @@ import {
   executeConfronto,
   exportConfrontoExcel,
   exportConfrontoPdf,
+  buildConfrontoExcelBase64,
+  buildConfrontoPdfBase64,
 } from '@/lib/confronto-sobre-rodas-service'
 
 interface ConfrontoSobreRodasViewProps {
@@ -64,6 +69,10 @@ export const ConfrontoSobreRodasView: React.FC<ConfrontoSobreRodasViewProps> = (
   const [filterMode, setFilterMode] = useState<'todos' | 'desmembres' | 'divergentes' | 'batidos'>('todos')
   const [searchQuery, setSearchQuery] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // Envio por e-mail do confronto (arquivos anexados)
+  const [emailOpen, setEmailOpen] = useState(false)
+  const [emailAttachments, setEmailAttachments] = useState<EmailAttachment[]>([])
 
   // Extrair itens da composição (Rumo aoaData ou VLI pré-estruturado)
   const resumoItems = useMemo(() => {
@@ -250,6 +259,56 @@ export const ConfrontoSobreRodasView: React.FC<ConfrontoSobreRodasViewProps> = (
     onNotify?.('Relatório de Confronto exportado com sucesso (.pdf)!', 'success')
   }
 
+  // Preparar anexos (.xlsx + .pdf) do confronto e abrir o diálogo de envio por e-mail
+  const handleOpenEmail = () => {
+    if (!confrontoData || confrontoData.items.length === 0) return
+    const baseName = trainName || prefixo || outputFileName || 'confronto_sobre_rodas'
+    const suffix = selectedArrivalDateTime && selectedArrivalDateTime !== 'ALL'
+      ? `_${selectedArrivalDateTime.replace(/[^0-9]/g, '_')}`
+      : ''
+    const pdfTitle = sourceLabel
+      ? `Confronto ${sourceLabel} x Estoque Sobre Rodas`
+      : 'Confronto Resumo Rumo x Estoque Sobre Rodas'
+
+    try {
+      const excel = buildConfrontoExcelBase64(confrontoData.items, `${baseName}${suffix}`)
+      const pdf = buildConfrontoPdfBase64(confrontoData.items, `${baseName}${suffix}`, pdfTitle)
+      setEmailAttachments([
+        { filename: excel.fileName, contentBase64: excel.base64, contentType: excel.contentType },
+        { filename: pdf.fileName, contentBase64: pdf.base64, contentType: pdf.contentType },
+      ])
+      setEmailOpen(true)
+    } catch (err: any) {
+      onNotify?.(`Erro ao gerar os arquivos do confronto para envio: ${err?.message || 'erro desconhecido'}`, 'error')
+    }
+  }
+
+  const emailSubject = useMemo(() => {
+    const label = sourceLabel || 'Resumo'
+    const train = trainName || prefixo
+    return `Confronto ${label} x Estoque Sobre Rodas${train ? ` - ${train}` : ''}`
+  }, [sourceLabel, trainName, prefixo])
+
+  const emailBody = useMemo(() => {
+    const lines: string[] = [
+      'Olá,',
+      '',
+      `Segue em anexo o confronto entre ${sourceLabel || 'o Resumo da Composição'} e o Estoque Sobre Rodas.`,
+    ]
+    if (selectedArrivalDateTime && selectedArrivalDateTime !== 'ALL') {
+      lines.push(`Chegada considerada: ${selectedArrivalDateTime}`)
+    } else if (selectedArrivalDateTime === 'ALL') {
+      lines.push('Chegada considerada: todas as chegadas da planilha')
+    }
+    if (confrontoData) {
+      lines.push(
+        `Total confrontado: ${confrontoData.summary.totalConfrontados} | Batidos: ${confrontoData.summary.total100PercentMatch} | Divergências: ${confrontoData.summary.totalDivergentes} | Não localizados: ${confrontoData.summary.totalNaoLocalizados}`
+      )
+    }
+    lines.push('', 'Anexos: planilha do confronto (.xlsx) e relatório (.pdf).', '', 'Atenciosamente,')
+    return lines.join('\n')
+  }, [sourceLabel, selectedArrivalDateTime, confrontoData])
+
   return (
     <div className="space-y-6">
       {/* Cabeçalho do Confronto */}
@@ -308,6 +367,15 @@ export const ConfrontoSobreRodasView: React.FC<ConfrontoSobreRodasViewProps> = (
             >
               <Download className="h-3.5 w-3.5" />
               Exportar (.pdf)
+            </Button>
+            <Button
+              size="sm"
+              onClick={handleOpenEmail}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs h-8 cursor-pointer gap-1.5 shadow-xs"
+              title="Enviar o confronto por e-mail com os arquivos anexados"
+            >
+              <Mail className="h-3.5 w-3.5" />
+              Enviar por E-mail
             </Button>
           </div>
         )}
@@ -822,6 +890,15 @@ export const ConfrontoSobreRodasView: React.FC<ConfrontoSobreRodasViewProps> = (
           </div>
         )
       )}
+
+      <ConfrontoEmailDialog
+        open={emailOpen}
+        onOpenChange={setEmailOpen}
+        defaultSubject={emailSubject}
+        defaultText={emailBody}
+        attachments={emailAttachments}
+        onNotify={onNotify}
+      />
     </div>
   )
 }
